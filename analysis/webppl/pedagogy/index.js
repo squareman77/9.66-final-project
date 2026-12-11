@@ -14,7 +14,7 @@
 //    restricted to the concept, so a concept's size is its habit probability.
 //  - Forgiveness eps in the initial teacher: each example is, with probability eps, drawn
 //    from the habit without regard to the concept.
-//  - alpha is fitted (the paper fixes alpha = 1). Teacher/non-teacher mixture w is applied
+//  - (alpha is passed in; the models fix it at 1, as in the paper.) Teacher/non-teacher mixture w is applied
 //    outside this module.
 
 var MS = null;  // {n, atoms: Int32Array(4n), logMult: Float64Array(n)}
@@ -107,7 +107,10 @@ function solve(logQ, theta, eps, alpha, tgt) {
 function mixLL(counts, res, alpha, w) {
   var s = 0;
   for (var m = 0; m < MS.n; m++) {
-    if (counts[m] > 0) { s += counts[m] * Math.log(w * Math.exp(aMul(alpha, res.lpt[m]) - res.lZ) + 1 - w); }
+    if (counts[m] > 0) {
+      var t = aMul(alpha, res.lpt[m]) - res.lZ;  // log(P_teacher / P_habit); kept in logs so that
+      s += counts[m] * (w === 1 ? t : Math.log(w * Math.exp(t) + (1 - w)));  // tiny values survive at w = 1
+    }
   }
   return s;
 }

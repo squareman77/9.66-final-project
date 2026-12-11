@@ -1,33 +1,40 @@
 #!/bin/bash
-# SLURM job array: every model fit, split into short pieces.
-#   3 shapes x 2 tolerances (3, 5 deg) x 2 blocks (draw, teach) x 11 pieces
-#   (piece 0 = the fit on all data, pieces 1-10 = cross-validation folds 0-9)  = 132 tasks
+# SLURM job array: every model fit at 5 deg tolerance, split into short pieces.
+#   triangles:                    2 blocks x 11 pieces                     =  22 tasks (0-21)
+#   rectangles, quadrilaterals:   2 shapes x 2 blocks x 11 pieces x 4 teacher models = 176 (22-197)
+#   (pieces: all = the fit on all data; 0-9 = cross-validation folds)
 # Submit from the repo root:   sbatch analysis/webppl/slurm_job.sh
-# Output: analysis/webppl/results/<shape>_tol<T>_<block>_<piece>.txt; then on any machine
+# Output: analysis/webppl/results/<shape>_tol5_<block>_<piece>[_<model>].txt; then
 #   python3 analysis/webppl/combine.py      (builds the tables from the RESULT lines)
 #SBATCH --job-name=shapes
-#SBATCH --array=0-131
+#SBATCH --array=0-197
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=4G
 #SBATCH --partition=mit_normal
-#SBATCH --time=05:00:00
+#SBATCH --time=05:30:00
 #SBATCH --output=analysis/webppl/results/slurm_%A_%a.log
 
 source ~/.nvm/nvm.sh && nvm use 18 >/dev/null
 export PATH=~/.npm-global/bin:$PATH
+set -o pipefail   # so a WebPPL crash shows up as FAILED
 
-SHAPES=(triangles rectangles quadrilaterals)
+PIECES=(all 0 1 2 3 4 5 6 7 8 9)
+BLOCKS=(draw teach)
+MODELS=(tn th mn mh)
+SHAPES=(rectangles quadrilaterals)
 i=$SLURM_ARRAY_TASK_ID
-P=$((i % 11)); i=$((i / 11))
-B=$([ $((i % 2)) -eq 0 ] && echo draw || echo teach); i=$((i / 2))
-T=$([ $((i % 2)) -eq 0 ] && echo 3 || echo 5); i=$((i / 2))
-S=${SHAPES[$i]}
-F=$([ $P -eq 0 ] && echo all || echo $((P - 1)))
+export TOL=5
 
 cd analysis/webppl
-OUT=results/${S}_tol${T}_${B}_${F}.txt
-if [ "$S" = triangles ]; then
-  FOLD=$F BLOCK=$B TOL=$T webppl triangles.wppl --require ./csvio --require ./trigeom --require ./pedagogy
+if [ $i -lt 22 ]; then
+  export FOLD=${PIECES[$((i % 11))]} BLOCK=${BLOCKS[$((i / 11))]}
+  webppl triangles.wppl --require ./csvio --require ./trigeom --require ./pedagogy 2>&1 \
+    | grep -v "cache(f\|size of the cache" > results/triangles_tol5_${BLOCK}_${FOLD}.txt
 else
-  FOLD=$F BLOCK=$B TOL=$T SHAPE=$S webppl quads.wppl --require ./csvio --require ./quadgeom --require ./pedagogy
-fi 2>&1 | grep -v "cache(f\|size of the cache" > $OUT
+  i=$((i - 22))
+  export MODEL=${MODELS[$((i % 4))]}; i=$((i / 4))
+  export FOLD=${PIECES[$((i % 11))]}; i=$((i / 11))
+  export BLOCK=${BLOCKS[$((i % 2))]} SHAPE=${SHAPES[$((i / 2))]}
+  webppl quads.wppl --require ./csvio --require ./quadgeom --require ./pedagogy 2>&1 \
+    | grep -v "cache(f\|size of the cache" > results/${SHAPE}_tol5_${BLOCK}_${FOLD}_${MODEL}.txt
+fi

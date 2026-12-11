@@ -4,6 +4,8 @@
 // Run from analysis/webppl:
 //   [TOL=3] [FOLDS=0] [BLOCK=draw|teach] [FOLD=all|0..9] webppl triangles.wppl --require ./csvio --require ./trigeom --require ./pedagogy
 //   TOL = concept tolerance in degrees (default 5); FOLDS=0 skips cross-validation;
+//   MODEL=tn|th|mn|mh fits the habit plus only that teacher model (default: all four):
+//   tn = teacher, no habit; th = habit + teacher; mn, mh = the mixtures with the habit.
 //   FOLD runs a single piece (the all-data fit, or one cross-validation fold) and prints a
 //   RESULT line for combine.py.
 //
@@ -18,32 +20,28 @@
 //
 // Models
 //   1. uniform    shape ~ uniform over the simplex, rotation ~ uniform. No parameters.
-//   2. prototype ("habit")  each triangle independently:
+//   2. habit      each triangle independently:
 //                   p(shape)    ∝ exp(-beta_shape  * d)   d = distance from equilateral in
 //                                                          the simplex (degrees)
 //                   p(rotation) ∝ exp(-beta_orient * o)   o = angle between the flattest
 //                                                          side and horizontal (degrees)
-//   3. teacher    MIXTURE of teachers and habit-only drawers: each person is a teacher with
-//                 probability w, otherwise draws from the habit alone (in ALL teacher models):
-//                   P(set) = w * P_teacher(set) + (1 - w) * P_habit(set)
-//                 The teacher is the recursive pedagogical model of Shafto, Goodman & Griffiths
-//                 (2014, Eqs. 2-4, p. 61), solved by fixed-point iteration (pedagogy/index.js):
-//                   teacher  P_T(set | h) ∝ habit(set) * P_L(h | set)^alpha
-//                   learner  P_L(h | set) ∝ prior(h) * P_T(set | h)
-//                 starting from strong sampling from the generative model. Over 7 named concepts.
+//   Four TEACHER models. The teacher is the recursive pedagogical model of Shafto, Goodman &
+//   Griffiths (2014, Eqs. 2-4, p. 61), solved by fixed-point iteration (pedagogy/index.js):
+//                   teacher  P_T(set | h) ∝ base(set) * P_L(h | set)^alpha,   alpha = 1
+//                   learner  P_L(h | set) ∝ prior(h) * P_T(set | h),          prior uniform
+//   starting from strong sampling from the base.
+//   3. teacher, no habit        everyone teaches; base = uniform.   Fitted: eps
+//   4. habit + teacher          everyone teaches; base = the habit. Fitted: habit knobs, eps
+//   5. mix: teacher no habit    each person is a teacher of model 3 with probability w, otherwise
+//                               draws from the habit.               Fitted: habit knobs, eps, w
+//   6. mix: habit + teacher     each person is a teacher of model 4 with probability w, otherwise
+//                               draws from the same habit.          Fitted: habit knobs, eps, w
 //                 What matches the paper: the two equations, the fixed-point iteration, the
-//                 strong-sampling start (all examples are positive).
-//                 OUR CHOICES / ADDITIONS (not in the paper): the generative model is the habit
-//                 (concept sizes are habit probabilities; uniform for the no-habit models);
-//                 forgiveness eps in the starting teacher (each example drawn from the habit
-//                 regardless of the concept with probability eps); alpha fitted (the paper fixes
-//                 alpha = 1); the teacher/habit mixture w.
-//                 The teacher and the non-teachers share one habit (same beta_shape, beta_orient).
-//   3b. teacher, no prototype   model 3 where the TEACHER has no habit (its generative model is
-//                 uniform); the non-teachers (1 - w) still draw from the fitted habit.
-//   4. teacher+learner prior    model 3 with a fitted prior over the 7 concepts:
-//                 rho = softmax(theta), theta_triangle = 0 (6 free weights).
-//   4b. teacher+prior, no proto model 4 where the teacher has no habit (as in 3b).
+//                 strong-sampling start (all examples are positive), alpha = 1, uniform prior.
+//                 OUR ADDITIONS (not in the paper): the habit as the base (concept sizes are then
+//                 habit probabilities); forgiveness eps in the starting teacher (each example is
+//                 drawn from the base regardless of the concept with probability eps); the mixtures.
+//                 (Earlier runs with fitted alpha and fitted priors: results/old/fitted_alpha/.)
 //
 // Fitting: every model is fit by maximum likelihood with projected gradient ascent
 // (numerical gradients) from a few starting points, keeping the best. See `ascend`.
@@ -76,7 +74,7 @@ var factorial = function(n) { return n <= 1 ? 1 : n * factorial(n - 1); };
 
 // ---------- optimizer: projected gradient ascent ----------
 // A model's knobs are listed in a spec. kind 'pos': >= 0, stepped as value / scale;
-// 'unit': in (0, 1), stepped on the logit scale; 'free': any real, value / scale.
+// 'unit': in (0, 1), stepped on the logit scale.
 // The objective f(params) is the log-likelihood per set. Gradients are forward differences.
 var UNIT_LIM = 25;  // logit range for 'unit' knobs (about 1e-11 .. 1 - 1e-11)
 var fromQ = function(spec, q) {
@@ -210,12 +208,8 @@ var MULTISETS = map(function(ms) {
 }, _.range(K)), true));
 var MS_INDEX = _.fromPairs(map2(function(m, i) { return [m.atoms.join(','), i]; }, MULTISETS, _.range(MULTISETS.length)));
 pedagogy.setup(MULTISETS, MEMBER);
+// log prior weights of the learner: uniform over the concepts, as in the paper
 var ZERO_THETA = map(function(h) { return 0; }, _.range(N_CONCEPTS));
-// the 6 free prior weights <-> a full theta with theta[TRI] = 0
-var thetaFrom = function(free) {
-  return map(function(h) { return h === TRI ? 0 : free[h < TRI ? h : h - 1]; }, _.range(N_CONCEPTS));
-};
-
 // Reference version of the recursion written with WebPPL Infer, used only to check the
 // fast solver (pedagogy) for a few rounds: teacher and learner are each an enumerated
 // distribution, exactly Eqs. 2-3 with the habit as the generative model.
@@ -291,132 +285,105 @@ var modelLL = function(P, k) {
 
 // ---------- fitting ----------
 // knob specs
-var S_BS = {kind: 'pos', scale: 0.05}, S_BO = {kind: 'pos', scale: 0.1}, S_A = {kind: 'pos', scale: 1},
-    S_U = {kind: 'unit'}, S_TH = {kind: 'free', scale: 1};
-var THETA_SPEC = repeat(N_CONCEPTS - 1, function() { return S_TH; });
-var PRIOR_SD = 5;  // weak Gaussian penalty on the free prior weights, keeps them finite
-var penalty = function(free) { return dot(free, free) / (2 * PRIOR_SD * PRIOR_SD); };
-var ZERO_FREE = repeat(N_CONCEPTS - 1, function() { return 0; });
-// Starting points for the teaching knobs (alpha, eps, w): the likelihood has several peaks,
+var S_BS = {kind: 'pos', scale: 0.05}, S_BO = {kind: 'pos', scale: 0.1},
+    S_U = {kind: 'unit'};
+// alpha is fixed at 1 in every teacher model, as in Shafto, Goodman & Griffiths (2014). (Fitting it did not work: well
+// above 1 the learner becomes all-or-nothing, so the likelihood is flat in alpha with jumps;
+// below 1 the learner learns nothing. Those runs are in results/old/fitted_alpha/.)
+var ALPHA = 1;
+// Starting points for the teaching knobs (eps, w): the likelihood can have several peaks,
 // so first score a coarse spread of settings (cheap: the habit stays at the prototype fit)
 // and start gradient ascent from the best few of them.
-var SEED_ALPHA = [0, 0.5, 1, 2, 5, 10, 20, 40];
 var SEED_EPS = [0, 0.001, 0.01, 0.05, 0.2, 0.5, 0.8];
 var SEED_W = [0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1];
-var SEED_GRID = _.flatten(map(function(a) {
-  return _.flatten(map(function(e) { return map(function(w) { return [a, e, w]; }, SEED_W); }, SEED_EPS), true);
-}, SEED_ALPHA), true);
+var SEED_GRID = _.flatten(map(function(e) { return map(function(w) { return [e, w]; }, SEED_W); }, SEED_EPS), true);
 var N_SEEDS = 4;
-var teachSeeds = function(scoreFn) {  // scoreFn([alpha, eps, w]) -> log-likelihood
+var teachSeeds = function(scoreFn, mixed) {  // scoreFn([eps, w]) -> log-likelihood
   // (lodash can't call WebPPL functions, so sort on a stored key)
-  var scored = map(function(t) { var v = scoreFn(t); return {t: t, key: v === v ? -v : Infinity}; }, SEED_GRID);
-  var top = _.take(_.sortBy(scored, 'key'), N_SEEDS);
-  return map(function(x) { return x.t; }, top);
+  var grid = mixed ? SEED_GRID : map(function(e) { return [e, 1]; }, SEED_EPS);
+  var scored = map(function(t) { var v = scoreFn(t); return {t: t, key: v === v ? -v : Infinity}; }, grid);
+  return map(function(x) { return x.t; }, _.take(_.sortBy(scored, 'key'), N_SEEDS));
 };
 
 var fitPrototype = function(P) {
   var r = fitFrom(function(p) { return protoLL(P, p[0], p[1]) / P.n; }, [S_BS, S_BO], [[0.05, 0.1]], MAX_ITER);
   return {bs: r.p[0], bo: r.p[1], theta: ZERO_THETA, alpha: 0, eps: 0, w: 0, teacherHabit: true, gNorm: r.gNorm};
 };
-// teacher models; the habit (bs, bo) is always fitted (the non-teachers draw from it);
-// withHabit: the teacher's generative model is that habit (else uniform); withPrior: fit the
-// learner's prior
-var fitTeacher = function(P, proto, withHabit, withPrior) {
-  var spec = [S_BS, S_BO, S_A, S_U, S_U].concat(withPrior ? THETA_SPEC : []);
+// teacher models. withHabit: the teacher's base is the habit (else uniform).
+// mixed: a fraction w teach and the rest draw from the habit (else everyone teaches, w = 1).
+// Without either, the habit plays no part, so only eps is fitted and the habit knobs are 0.
+var fitTeacher = function(P, proto, withHabit, mixed) {
+  var usesHabit = withHabit || mixed;
+  var habit0 = [proto.bs, proto.bo];
+  var spec = (usesHabit ? [S_BS, S_BO] : []).concat([S_U], mixed ? [S_U] : []);
+  var nh = usesHabit ? 2 : 0;
   var unpack = function(p) {
-    return {bs: p[0], bo: p[1], alpha: p[2], eps: p[3], w: p[4], teacherHabit: withHabit,
-            theta: withPrior ? thetaFrom(p.slice(5)) : ZERO_THETA, free: withPrior ? p.slice(5) : []};
+    var h = usesHabit ? p : [0, 0];
+    return {bs: h[0], bo: h[1], alpha: ALPHA, eps: p[nh], w: mixed ? p[nh + 1] : 1,
+            teacherHabit: withHabit, theta: ZERO_THETA};
   };
-  var f = function(p) { var k = unpack(p); return (modelLL(P, k) - penalty(k.free)) / P.n; };
-  var seeds = teachSeeds(function(t) {
-    return modelLL(P, {bs: proto.bs, bo: proto.bo, alpha: t[0], eps: t[1], w: t[2], teacherHabit: withHabit,
-                       theta: ZERO_THETA});
-  });
-  var starts = map(function(t) { return [proto.bs, proto.bo].concat(t, withPrior ? ZERO_FREE : []); }, seeds);
-  var r = fitFrom(f, spec, starts, MAX_ITER);
+  var starts = map(function(t) { return (usesHabit ? habit0 : []).concat(mixed ? t : [t[0]]); },
+                   teachSeeds(function(t) {
+                     return modelLL(P, unpack((usesHabit ? habit0 : []).concat(mixed ? t : [t[0]])));
+                   }, mixed));
+  var r = fitFrom(function(p) { return modelLL(P, unpack(p)) / P.n; }, spec, starts, MAX_ITER);
   return extend(unpack(r.p), {gNorm: r.gNorm});
 };
 
 // ---------- evaluation ----------
-var MODELS = ['uniform', 'teacher, no prototype', 'teacher+prior, no proto', 'prototype', 'teacher',
-              'teacher+learner prior'];
-var N_PARAMS = {uniform: 0, 'teacher, no prototype': 5, 'teacher+prior, no proto': 11, prototype: 2, teacher: 5,
-                'teacher+learner prior': 11};
-
+var TEACHERS = {  // [name, teacher's base is the habit?, mixture with habit-only drawers?]
+  tn: ['teacher, no habit', false, false],
+  th: ['habit + teacher', true, false],
+  mn: ['mix: teacher no habit', false, true],
+  mh: ['mix: habit + teacher', true, true]
+};
+var MODEL = csvio.env('MODEL', '');
+var FIT_KEYS = MODEL === '' ? _.keys(TEACHERS) : [MODEL];
+var MODELS = ['uniform', 'habit'].concat(map(function(m) { return TEACHERS[m][0]; }, FIT_KEYS));
 var fitAll = function(train) {
   var proto = fitPrototype(train);
-  return {proto: proto,
-          ap: fitTeacher(train, proto, false, false),
-          plp: fitTeacher(train, proto, false, true),
-          tp: fitTeacher(train, proto, true, false),
-          lp: fitTeacher(train, proto, true, true)};
+  return _.fromPairs([['proto', proto]].concat(map(function(m) {
+    return [m, fitTeacher(train, proto, TEACHERS[m][1], TEACHERS[m][2])];
+  }, FIT_KEYS)));
 };
 var scoreAll = function(test, f) {
-  return {uniform: uniformLL(test),
-          'teacher, no prototype': modelLL(test, f.ap),
-          'teacher+prior, no proto': modelLL(test, f.plp),
-          prototype: protoLL(test, f.proto.bs, f.proto.bo),
-          teacher: modelLL(test, f.tp),
-          'teacher+learner prior': modelLL(test, f.lp)};
+  return _.fromPairs([['uniform', uniformLL(test)], ['habit', protoLL(test, f.proto.bs, f.proto.bo)]].concat(map(function(m) {
+    return [TEACHERS[m][0], modelLL(test, f[m])];
+  }, FIT_KEYS)));
 };
 
 var knobStr = function(k) {
   return 'beta_shape = ' + r4(k.bs) + ', beta_orient = ' + r4(k.bo) + ', alpha = ' + r4(k.alpha) +
          ', eps = ' + k.eps.toPrecision(2) + ', w = ' + r4(k.w) + '  (gradient norm at fit ' + k.gNorm.toExponential(1) + ')';
 };
-var showPrior = function(theta) {
-  var z = logsumexp(theta);
-  map2(function(c, t) { display('      ' + _.padEnd(c, 12) + fmt(Math.exp(t - z), 3)); }, CONCEPT_NAMES, theta);
-};
-var foldParams = function(f) {
-  return map(function(k) { return map(r4, [k.bs, k.bo, k.alpha, k.eps, k.w]); }, [f.proto, f.ap, f.tp, f.plp, f.lp]);
+// one piece: 'all' = fit and score all data; 0..9 = fit without that fold and score it
+var runPiece = function(block, sets, piece) {
+  var k = piece === 'all' ? -1 : piece * 1;
+  var f = fitAll(pool(filter(function(s) { return s.fold !== k; }, sets)));
+  var test = k === -1 ? sets : filter(function(s) { return s.fold === k; }, sets);
+  var scores = scoreAll(pool(test), f);
+  display('RESULT ' + JSON.stringify({kind: k === -1 ? 'all' : 'fold', block: block, fold: k, nTest: test.length,
+                                      scores: scores, params: f}));
+  return {scores: scores, params: f};
 };
 var evaluate = function(block) {
   pedagogy.resetStats();
   var sets = map(summarize, makeSets(block));
-  var all = pool(sets);
-  // FOLD=<k>: only cross-validation fold k (fit without it, score it), as a RESULT line
+  var title = block.toUpperCase() + ' block: ' + sets.length + ' sets of 4 triangles (tolerance ' + TOL + ' deg)';
+  display('\n=== ' + title + ' ===');
   var FOLD = csvio.env('FOLD', '');
-  if (FOLD !== '' && FOLD !== 'all') {
-    var kf = FOLD * 1;
-    var fk = fitAll(pool(filter(function(s) { return s.fold !== kf; }, sets)));
-    var test = filter(function(s) { return s.fold === kf; }, sets);
-    display('RESULT ' + JSON.stringify({kind: 'fold', block: block, fold: kf, nTest: test.length,
-                                        scores: scoreAll(pool(test), fk), params: fk}));
-    var st = pedagogy.stats();
-    display('fixed-point check: ' + st.unconverged + ' of ' + st.solves + ' teacher/learner solves stopped at ' +
-            '1000 rounds before converging' + (st.unconverged > 0 ? ' (largest last change ' + st.worst.toExponential(1) + ')' : ''));
-    return block;
+  if (FOLD !== '') {
+    runPiece(block, sets, FOLD);
+  } else {
+    var full = runPiece(block, sets, 'all');
+    var cv = map(function(k) { return runPiece(block, sets, k); }, _.range(FOLDS));
+    map(function(m) { display('  ' + _.padEnd(m, 6) + knobStr(full.params[m])); }, ['proto'].concat(FIT_KEYS));
+    display('log-likelihood in nats (higher is better); held-out = ' + FOLDS + '-fold CV over participants');
+    map(function(m) {
+      display('  ' + _.padEnd(m, 24) + _.padStart(fmt(full.scores[m]), 12) +
+              _.padStart(fmt(sumArr(map(function(r) { return r.scores[m]; }, cv))), 12));
+    }, MODELS);
   }
-  var f = fitAll(all);
-  var full = scoreAll(all, f);
-  var cv = map(function(k) {
-    var fk = fitAll(pool(filter(function(s) { return s.fold !== k; }, sets)));
-    return extend(scoreAll(pool(filter(function(s) { return s.fold === k; }, sets)), fk), {params: foldParams(fk)});
-  }, _.range(FOLD === 'all' ? 0 : FOLDS));
-  var cvTotal = function(m) { return sumArr(map(function(r) { return r[m]; }, cv)); };
-
-  display('\n=== ' + block.toUpperCase() + ' block: ' + sets.length + ' sets of 4 triangles (tolerance ' + TOL + ' deg) ===');
-  display('fitted on all data:');
-  display('  prototype:               ' + knobStr(f.proto));
-  display('  teacher, no prototype:   ' + knobStr(f.ap));
-  display('  teacher:                 ' + knobStr(f.tp));
-  display('  teacher+prior, no proto: ' + knobStr(f.plp));
-  display('    learner prior over concepts (uniform would be ' + fmt(1 / N_CONCEPTS, 3) + ' each):');
-  showPrior(f.plp.theta);
-  display('  teacher+learner prior:   ' + knobStr(f.lp));
-  display('    learner prior over concepts:');
-  showPrior(f.lp.theta);
-  display('log-likelihood in nats (higher is better); held-out = ' + FOLDS + '-fold CV over participants');
-  display('  model                    params   fit to all data    held-out    held-out vs uniform');
-  map(function(m) {
-    display('  ' + _.padEnd(m, 24) + ' ' + _.padEnd('' + N_PARAMS[m], 8) + ' ' + _.padStart(fmt(full[m]), 12) + '    ' +
-            _.padStart(fmt(cvTotal(m)), 10) + '    ' + _.padStart(fmt(cvTotal(m) - cvTotal('uniform')), 10));
-  }, MODELS);
-  display('  per-fold [beta_shape, beta_orient, alpha, eps, w] for prototype, teacher no proto, teacher, ' +
-          '+prior no proto, +prior:');
-  map(function(r) { display('    ' + JSON.stringify(r.params)); }, cv);
-  if (FOLD === 'all') { display('RESULT ' + JSON.stringify({kind: 'all', block: block, scores: full, params: f})); }
   var st = pedagogy.stats();
   display('fixed-point check: ' + st.unconverged + ' of ' + st.solves + ' teacher/learner solves stopped at ' +
           '1000 rounds before converging' + (st.unconverged > 0 ? ' (largest last change ' + st.worst.toExponential(1) + ')' : ''));
