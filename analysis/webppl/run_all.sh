@@ -9,7 +9,7 @@
 cd "$(dirname "$0")"
 mkdir -p results
 for T in 3 5; do
-  TOL=$T webppl triangles.wppl --require ./csvio 2>&1 | grep -v "cache(f\|size of the cache" \
+  TOL=$T webppl triangles.wppl --require ./csvio --require ./trigeom 2>&1 | grep -v "cache(f\|size of the cache" \
     > results/triangles_tol$T.txt &
   for S in rectangles quadrilaterals; do
     TOL=$T SHAPE=$S webppl quads.wppl --require ./csvio --require ./quadgeom 2>&1 | grep -v "cache(f\|size of the cache" \
