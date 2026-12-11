@@ -303,6 +303,42 @@ function teachObs(counts, st, alpha) {
   for (var m = 0; m < MS.n; m++) { if (counts[m] > 0) { s += counts[m] * aMul(alpha, st.lpt[m]); } }
   return s;
 }
+// MIXTURE (each person a teacher with probability w, else habit only). Given the teacher's
+// log normalizer lZ, the extra log-likelihood over the habit is, summed over observed sets,
+//   sum_m counts[m] * log(w * P_learner(target | m)^alpha / Z + 1 - w)
+function mixObs(counts, st, alpha, lZ, w) {
+  var s = 0;
+  for (var m = 0; m < MS.n; m++) {
+    if (counts[m] > 0) { s += counts[m] * Math.log(w * Math.exp(aMul(alpha, st.lpt[m]) - lZ) + 1 - w); }
+  }
+  return s;
+}
+// gradient (per set) of the mixture log-likelihood in alpha and theta. Each observed set
+// counts toward the teacher with its responsibility w r / (w r + 1 - w), r = P^alpha / Z.
+function mixGradient(counts, n, logQ, st, alpha, theta, tgt, priorSd, w) {
+  var lZ = teachLogZ(logQ, st, alpha), H = st.H, M = MS.n, cr = new Float64Array(M), neff = 0;
+  for (var m = 0; m < M; m++) {
+    if (counts[m] > 0) {
+      var r = Math.exp(aMul(alpha, st.lpt[m]) - lZ), d = w * r + 1 - w;
+      cr[m] = d > 0 ? counts[m] * w * r / d / n : 0;
+      neff += cr[m];
+    }
+  }
+  var gA = 0, gT = new Float64Array(H);
+  for (var m2 = 0; m2 < M; m2++) {
+    var tw = Math.exp(msLogHabit(logQ, m2) + aMul(alpha, st.lpt[m2]) - lZ);
+    // a multiset the strict learner rules out has lpt = -Infinity; cap it so that at alpha = 0
+    // the gradient stays finite (strongly negative) instead of NaN
+    var l = Math.max(st.lpt[m2], -700);
+    if (cr[m2] > 0) { gA += cr[m2] * l; }
+    if (tw > 0) { gA -= neff * tw * l; }
+    for (var h = 0; h < H; h++) { gT[h] += -(cr[m2] - neff * tw) * st.post[m2 * H + h]; }
+  }
+  var gTheta = [];
+  for (var h2 = 0; h2 < H; h2++) { gTheta.push(h2 === tgt ? 0 : alpha * gT[h2] - theta[h2] / (priorSd * priorSd * n)); }
+  return {alpha: gA, theta: gTheta};
+}
+
 // gradient (per set) of the teacher+learner-prior log-likelihood in alpha and theta
 function lpGradient(counts, n, logQ, st, alpha, theta, tgt, priorSd) {
   var lZ = teachLogZ(logQ, st, alpha), H = st.H, gA = 0, gT = new Float64Array(H);
@@ -326,7 +362,7 @@ function env(name, dflt) { return process.env[name] === undefined ? dflt : proce
 
 module.exports = {
   env: env, setMultisets: setMultisets, student: student, teachLogZ: teachLogZ, teachObs: teachObs,
-  lpGradient: lpGradient,
+  lpGradient: lpGradient, mixObs: mixObs, mixGradient: mixGradient,
   TOL: TOL, SIDE_TOL: SIDE_TOL, SHAPE_CONCEPTS: SHAPE_CONCEPTS,
   features: features, rotLogZ: rotLogZ, rotUpright: rotUpright,
   init: init, atomKey: atomKey, baseAtomKeys: baseAtomKeys,
