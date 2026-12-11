@@ -15,6 +15,21 @@ for path in glob.glob(os.path.join(HERE, "results", "*_tol*_*_*.txt")):
         continue
     res = [l[7:] for l in open(path) if l.startswith("RESULT ")]
     pieces[m.groups()] = json.loads(res[-1]) if res else None
+# pieces split by teacher model (slurm_rerun.sh): <shape>_tol<T>_<block>_<piece>_<model>.txt.
+# A piece counts only when all four models are back; whole pieces take precedence.
+split = {}
+for path in glob.glob(os.path.join(HERE, "results", "*_tol*_*_*_*.txt")):
+    m = re.match(r"(\w+)_tol(\d)_(draw|teach)_(all|\d)_(ap|tp|plp|lp)\.txt$", os.path.basename(path))
+    res = [l[7:] for l in open(path) if l.startswith("RESULT ")] if m else []
+    if res:
+        split.setdefault(m.groups()[:4], {})[m.group(5)] = json.loads(res[-1])
+for key, parts in split.items():
+    if pieces.get(key) is None and len(parts) == 4:
+        merged = {"scores": {}, "params": {}}
+        for r in parts.values():
+            merged["scores"].update(r["scores"])
+            merged["params"].update(r["params"])
+        pieces[key] = merged
 for shape in ["triangles", "rectangles", "quadrilaterals"]:
     for tol in ["3", "5"]:
         for block in ["draw", "teach"]:

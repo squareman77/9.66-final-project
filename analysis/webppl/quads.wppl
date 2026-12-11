@@ -6,6 +6,9 @@
 //   SHAPE=rectangles     [TOL=3] [FOLDS=0] [BLOCK=..] [FOLD=..] webppl quads.wppl --require ./csvio --require ./quadgeom --require ./pedagogy
 //   SHAPE=quadrilaterals (same options)
 //   TOL = concept tolerance in degrees (default 5); FOLDS=0 skips cross-validation.
+//   MODEL=ap|tp|plp|lp (with FOLD=all|0..9) fits the habit plus only that teacher model and
+//   prints a RESULT line for it: ap = teacher, no prototype; tp = teacher;
+//   plp = teacher+prior, no proto; lp = teacher+learner prior. combine.py merges the pieces.
 //
 // Unit of data: a SET of 4 shapes (one participant, one block). A shape is (shape, rotation):
 //   shape     up to size, position and mirror flip (see quadgeom/index.js for the shape space
@@ -314,6 +317,18 @@ var MODELS = ['uniform', 'teacher, no prototype', 'teacher+prior, no proto', 'pr
 var N_PARAMS = {uniform: 0, 'teacher, no prototype': 7, 'teacher+prior, no proto': 7 + N_CONCEPTS - 1, prototype: 4,
                 teacher: 7, 'teacher+learner prior': 7 + N_CONCEPTS - 1};
 
+// MODEL: fit and score the habit plus one teacher model only (default: all four)
+var MODEL = csvio.env('MODEL', '');
+var MODEL_NAMES = {ap: 'teacher, no prototype', tp: 'teacher', plp: 'teacher+prior, no proto', lp: 'teacher+learner prior'};
+var fitOne = function(train) {
+  var proto = fitPrototype(train);
+  var k = fitTeacher(train, proto, MODEL === 'tp' || MODEL === 'lp', MODEL === 'plp' || MODEL === 'lp');
+  return _.fromPairs([['proto', proto], [MODEL, k]]);
+};
+var scoreOne = function(test, f) {
+  return _.fromPairs([['uniform', 0], ['prototype', habitLL(test, f.proto)], [MODEL_NAMES[MODEL], modelLL(test, f[MODEL])]]);
+};
+
 var fitAll = function(train) {
   var proto = fitPrototype(train);
   return {proto: proto,
@@ -353,6 +368,17 @@ var evaluate = function(block) {
   var all = pool(sets);
   // FOLD=<k>: only cross-validation fold k (fit without it, score it), as a RESULT line
   var FOLD = csvio.env('FOLD', '');
+  if (MODEL !== '') {
+    var isAll = FOLD === 'all', kf1 = isAll ? -1 : FOLD * 1;
+    var f1 = fitOne(isAll ? all : pool(filter(function(s) { return s.fold !== kf1; }, sets)));
+    var test1 = isAll ? sets : filter(function(s) { return s.fold === kf1; }, sets);
+    display('RESULT ' + JSON.stringify({kind: isAll ? 'all' : 'fold', block: block, fold: kf1, nTest: test1.length,
+                                        scores: scoreOne(pool(test1), f1), params: f1}));
+    var st1 = pedagogy.stats();
+    display('fixed-point check: ' + st1.unconverged + ' of ' + st1.solves + ' teacher/learner solves stopped at ' +
+            '1000 rounds before converging' + (st1.unconverged > 0 ? ' (largest last change ' + st1.worst.toExponential(1) + ')' : ''));
+    return block;
+  }
   if (FOLD !== '' && FOLD !== 'all') {
     var kf = FOLD * 1;
     var fk = fitAll(pool(filter(function(s) { return s.fold !== kf; }, sets)));
