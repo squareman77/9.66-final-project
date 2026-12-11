@@ -1,0 +1,12 @@
+concept sizes (fraction of the shape simplex), tolerance 5 deg:
+  triangle    1.0000
+  acute       0.1736
+  right       0.1574
+  obtuse      0.6690
+  isosceles   0.1597
+  scalene     0.8403
+  equilateral 0.0046
+check: fast recursion matches the WebPPL Infer recursion (2 rounds), max |P difference| = 3.7e-15
+RESULT {"kind":"fold","block":"draw","fold":0,"nTest":26,"scores":{"uniform":-1361.7722458997937,"teacher, no prototype":-1093.985481357361,"teacher+prior, no proto":-1093.985481357361,"prototype":-1159.070772632679,"teacher":-1159.0707726326789,"teacher+learner prior":-1159.0707726326789},"params":{"proto":{"bs":0.0890660554128175,"bo":0.1520123266767314,"theta":[0,0,0,0,0,0,0],"alpha":0,"eps":0,"w":0,"teacherHabit":true,"gNorm":0.000022060612717613916},"ap":{"bs":0.1168539925963163,"bo":0.2530279807160362,"alpha":0,"eps":0.010000000000000002,"w":0.20154624246626088,"teacherHabit":false,"theta":[0,0,0,0,0,0,0],"free":[],"gNorm":0.000004111409951234205},"plp":{"bs":0.1168539925963163,"bo":0.2530279807160362,"alpha":0,"eps":0.010000000000000002,"w":0.20154624246626088,"teacherHabit":false,"theta":[0,-7.107647803650251e-8,-7.107647803650251e-8,-7.107647803650251e-8,-7.107647803650251e-8,-7.107647803650251e-8,-7.107647803650251e-8],"free":[-7.107647803650251e-8,-7.107647803650251e-8,-7.107647803650251e-8,-7.107647803650251e-8,-7.107647803650251e-8,-7.107647803650251e-8],"gNorm":0.000004111410319626773},"tp":{"bs":0.0890660554128175,"bo":0.1520123266767314,"alpha":0,"eps":1.3887943864771144e-11,"w":0.999999999986112,"teacherHabit":true,"theta":[0,0,0,0,0,0,0],"free":[],"gNorm":0.000009519982804187111},"lp":{"bs":0.0890660554128175,"bo":0.1520123266767314,"alpha":0,"eps":1.3887943864771144e-11,"w":0.999999999986112,"teacherHabit":true,"theta":[0,0,0,0,0,0,0],"free":[0,0,0,0,0,0],"gNorm":0.00000951998344058023}}}
+fixed-point check: 0 of 5456 teacher/learner solves stopped at 1000 rounds before converging
+done

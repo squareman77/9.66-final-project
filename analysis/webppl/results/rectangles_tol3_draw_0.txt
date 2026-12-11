@@ -1,0 +1,19 @@
+shape: rectangles, target concept: rectangle, tolerance 3 deg
+base sample: 268892 shapes inside the shape space, effective sample size 37242
+concept sizes (fraction of shapes x rotations under the base measure):
+  quadrilateral     1.00e+0
+  convex            5.00e-1
+  concave           5.00e-1
+  trapezoid         7.89e-2
+  parallelogram     9.78e-3
+  rectangle         8.04e-5
+  rhombus           2.90e-4
+  square            5.81e-6
+  kite              2.15e-2
+  upright rectangle 6.48e-6
+  upright square    4.52e-7
+atoms: 20, multisets of 4: 8855
+(the recursive teacher/learner solver is checked against a WebPPL Infer version in triangles.wppl)
+RESULT {"kind":"fold","block":"draw","fold":0,"nTest":26,"scores":{"uniform":0,"teacher, no prototype":953.3959217896105,"teacher+prior, no proto":953.3202856578406,"prototype":966.7002537235237,"teacher":966.7002555037906,"teacher+learner prior":966.7002555037906},"params":{"proto":{"ba":0.6419412284783445,"bp":2.63850360140774,"ls":1.0278555170978265,"bo":0.45188346217966563,"alpha":0,"eps":0,"w":0,"theta":[0,0,0,0,0,0,0,0,0,0,0],"teacherHabit":true,"gNorm":0.0029066992523261127},"ap":{"ba":0.7934320693742647,"bp":2.7341703476827437,"ls":1.021031213209848,"bo":0.488486722205629,"alpha":0.5000308285896851,"eps":0.4999999869729206,"w":0.04291625024828009,"teacherHabit":false,"theta":[0,0,0,0,0,0,0,0,0,0,0],"free":[],"gNorm":0.0026536824202327922},"plp":{"ba":0.7940202720455557,"bp":2.7337677340013222,"ls":1.021031462498471,"bo":0.48863627723544845,"alpha":0.5000413959311277,"eps":0.049999997365857175,"w":0.04291618158776392,"teacherHabit":false,"theta":[2.4236168627732603e-8,-6.91446899743165e-8,1.1877165917506099e-7,-1.39677158729249e-7,-6.308287225986314e-8,0,2.4236168627732603e-8,2.4236168627732603e-8,2.4191759706582158e-8,-1.3344880756093643e-7,2.4236168627732603e-8],"free":[2.4236168627732603e-8,-6.91446899743165e-8,1.1877165917506099e-7,-1.39677158729249e-7,-6.308287225986314e-8,2.4236168627732603e-8,2.4236168627732603e-8,2.4191759706582158e-8,-1.3344880756093643e-7,2.4236168627732603e-8],"gNorm":0.002181688515856868},"tp":{"ba":0.6419412284783445,"bp":2.63850360140774,"ls":1.0278555170978265,"bo":0.45188346217966563,"alpha":0.5,"eps":1.3887943864771144e-11,"w":0.5,"teacherHabit":true,"theta":[0,0,0,0,0,0,0,0,0,0,0],"free":[],"gNorm":0.0024715467716330225},"lp":{"ba":0.6419412284783445,"bp":2.63850360140774,"ls":1.0278555170978265,"bo":0.45188346217966563,"alpha":0.5,"eps":1.3887943864771144e-11,"w":0.5,"teacherHabit":true,"theta":[0,0,0,0,0,0,0,0,0,0,0],"free":[0,0,0,0,0,0,0,0,0,0],"gNorm":0.0024715467717175916}}}
+fixed-point check: 0 of 6490 teacher/learner solves stopped at 1000 rounds before converging
+done

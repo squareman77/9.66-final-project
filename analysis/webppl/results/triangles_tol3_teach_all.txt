@@ -1,0 +1,45 @@
+concept sizes (fraction of the shape simplex), tolerance 3 deg:
+  triangle    1.0000
+  acute       0.2025
+  right       0.0967
+  obtuse      0.7008
+  isosceles   0.0975
+  scalene     0.9025
+  equilateral 0.0017
+check: fast recursion matches the WebPPL Infer recursion (2 rounds), max |P difference| = 1.8e-15
+
+=== TEACH block: 253 sets of 4 triangles (tolerance 3 deg) ===
+fitted on all data:
+  prototype:               beta_shape = 0.0401, beta_orient = 0.0926, alpha = 0, eps = 0.0, w = 0  (gradient norm at fit 2.3e-5)
+  teacher, no prototype:   beta_shape = 0.0421, beta_orient = 0.1158, alpha = 2, eps = 1.4e-11, w = 0.0966  (gradient norm at fit 6.2e-5)
+  teacher:                 beta_shape = 0.0392, beta_orient = 0.0926, alpha = 5, eps = 0.00070, w = 0.4996  (gradient norm at fit 2.9e-5)
+  teacher+prior, no proto: beta_shape = 0.0421, beta_orient = 0.1158, alpha = 2, eps = 1.4e-11, w = 0.0966  (gradient norm at fit 6.2e-5)
+    learner prior over concepts (uniform would be 0.143 each):
+      triangle    0.143
+      acute       0.143
+      right       0.143
+      obtuse      0.143
+      isosceles   0.143
+      scalene     0.143
+      equilateral 0.143
+  teacher+learner prior:   beta_shape = 0.0392, beta_orient = 0.0926, alpha = 10, eps = 0.0010, w = 0.4997  (gradient norm at fit 4.6e-5)
+    learner prior over concepts:
+      triangle    0.143
+      acute       0.143
+      right       0.143
+      obtuse      0.143
+      isosceles   0.143
+      scalene     0.143
+      equilateral 0.143
+log-likelihood in nats (higher is better); held-out = 10-fold CV over participants
+  model                    params   fit to all data    held-out    held-out vs uniform
+  uniform                  0            -13251.1           0.0           0.0
+  teacher, no prototype    5            -12315.9           0.0           0.0
+  teacher+prior, no proto  11           -12315.9           0.0           0.0
+  prototype                2            -12348.9           0.0           0.0
+  teacher                  5            -12309.6           0.0           0.0
+  teacher+learner prior    11           -12309.6           0.0           0.0
+  per-fold [beta_shape, beta_orient, alpha, eps, w] for prototype, teacher no proto, teacher, +prior no proto, +prior:
+RESULT {"kind":"all","block":"teach","scores":{"uniform":-13251.091469717223,"teacher, no prototype":-12315.9476189585,"teacher+prior, no proto":-12315.9476189585,"prototype":-12348.910493845746,"teacher":-12309.562594874722,"teacher+learner prior":-12309.562596206706},"params":{"proto":{"bs":0.04012794252739589,"bo":0.09255039129675283,"theta":[0,0,0,0,0,0,0],"alpha":0,"eps":0,"w":0,"teacherHabit":true,"gNorm":0.000022655426087993568},"ap":{"bs":0.04211434522305986,"bo":0.1158181750853359,"alpha":2,"eps":1.3887943864771144e-11,"w":0.0965975572751079,"teacherHabit":false,"theta":[0,0,0,0,0,0,0],"free":[],"gNorm":0.00006210881835185874},"plp":{"bs":0.04211434522305986,"bo":0.1158181750853359,"alpha":2,"eps":1.3887943864771144e-11,"w":0.0965975572751079,"teacherHabit":false,"theta":[0,-9.414691248821326e-8,-9.414691248821326e-8,-9.414691248821326e-8,-9.414691248821326e-8,-9.414691248821326e-8,-9.414691248821326e-8],"free":[-9.414691248821326e-8,-9.414691248821326e-8,-9.414691248821326e-8,-9.414691248821326e-8,-9.414691248821326e-8,-9.414691248821326e-8],"gNorm":0.00006210881837624517},"tp":{"bs":0.03920876219630832,"bo":0.09255076116348121,"alpha":5,"eps":0.0006959704428240385,"w":0.499648555340127,"teacherHabit":true,"theta":[0,0,0,0,0,0,0],"free":[],"gNorm":0.000028677199787306575},"lp":{"bs":0.03920779886835142,"bo":0.09255076122306463,"alpha":10,"eps":0.0009999999999999996,"w":0.49968413173273374,"teacherHabit":true,"theta":[0,-1.0658141036401501e-8,-1.0658141036401501e-8,-1.0658141036401501e-8,-1.0658141036401501e-8,-1.0658141036401501e-8,-1.0658141036401501e-8],"free":[-1.0658141036401501e-8,-1.0658141036401501e-8,-1.0658141036401501e-8,-1.0658141036401501e-8,-1.0658141036401501e-8,-1.0658141036401501e-8],"gNorm":0.00004554463461033157}}}
+fixed-point check: 0 of 24648 teacher/learner solves stopped at 1000 rounds before converging
+done

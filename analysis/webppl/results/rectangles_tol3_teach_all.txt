@@ -1,0 +1,60 @@
+shape: rectangles, target concept: rectangle, tolerance 3 deg
+base sample: 268892 shapes inside the shape space, effective sample size 37242
+concept sizes (fraction of shapes x rotations under the base measure):
+  quadrilateral     1.00e+0
+  convex            5.00e-1
+  concave           5.00e-1
+  trapezoid         7.89e-2
+  parallelogram     9.78e-3
+  rectangle         8.04e-5
+  rhombus           2.90e-4
+  square            5.81e-6
+  kite              2.15e-2
+  upright rectangle 6.48e-6
+  upright square    4.52e-7
+atoms: 20, multisets of 4: 8855
+(the recursive teacher/learner solver is checked against a WebPPL Infer version in triangles.wppl)
+
+=== RECTANGLES, TEACH block: 253 sets of 4 (0 sets dropped for a self-intersecting shape), tolerance 3 deg ===
+fitted on all data:
+  prototype:               beta_angle = 0.513, beta_prop = 1.7511, favorite proportion = 12.64, beta_orient = 0.135, alpha = 0, eps = 0.0, w = 0  (gradient norm at fit 2.1e-3)
+  teacher, no prototype:   beta_angle = 0.5645, beta_prop = 1.7608, favorite proportion = 12.64, beta_orient = 0.1351, alpha = 0, eps = 1.4e-11, w = 0.0109  (gradient norm at fit 2.8e-3)
+  teacher:                 beta_angle = 0.4894, beta_prop = 1.7506, favorite proportion = 12.64, beta_orient = 0.1352, alpha = 2, eps = 0.0010, w = 0.0784  (gradient norm at fit 1.8e-3)
+  teacher+prior, no proto: beta_angle = 0.5645, beta_prop = 1.7608, favorite proportion = 12.64, beta_orient = 0.1351, alpha = 0, eps = 1.4e-11, w = 0.0109  (gradient norm at fit 2.8e-3)
+    learner prior over concepts (uniform would be 0.091 each):
+      quadrilateral     0.091
+      convex            0.091
+      concave           0.091
+      trapezoid         0.091
+      parallelogram     0.091
+      rectangle         0.091
+      rhombus           0.091
+      square            0.091
+      kite              0.091
+      upright rectangle 0.091
+      upright square    0.091
+  teacher+learner prior:   beta_angle = 0.4894, beta_prop = 1.7506, favorite proportion = 12.64, beta_orient = 0.1352, alpha = 2, eps = 0.0010, w = 0.0784  (gradient norm at fit 1.8e-3)
+    learner prior over concepts:
+      quadrilateral     0.091
+      convex            0.091
+      concave           0.091
+      trapezoid         0.091
+      parallelogram     0.091
+      rectangle         0.091
+      rhombus           0.091
+      square            0.091
+      kite              0.091
+      upright rectangle 0.091
+      upright square    0.091
+log-likelihood in nats relative to the uniform model (higher is better); held-out = 10-fold CV
+  model                    params   fit to all data    held-out
+  uniform                  0                 0.0           0.0
+  teacher, no prototype    7              8208.6           0.0
+  teacher+prior, no proto  17             8208.6           0.0
+  prototype                4              8021.0           0.0
+  teacher                  7              8051.7           0.0
+  teacher+learner prior    17             8051.7           0.0
+  per-fold [beta_angle, beta_prop, log favorite proportion, beta_orient, alpha, eps, w] for prototype, teacher no proto, teacher, +prior no proto, +prior:
+RESULT {"kind":"all","block":"teach","scores":{"uniform":0,"teacher, no prototype":8208.55381345526,"teacher+prior, no proto":8208.55381345526,"prototype":8020.965139458389,"teacher":8051.713028296455,"teacher+learner prior":8051.713028296455},"params":{"proto":{"ba":0.5129568194286541,"bp":1.7511176406276,"ls":2.5371771862853048,"bo":0.1350136937718873,"alpha":0,"eps":0,"w":0,"theta":[0,0,0,0,0,0,0,0,0,0,0],"teacherHabit":true,"gNorm":0.0020570818673271564},"ap":{"ba":0.5645204780754278,"bp":1.7608148383169027,"ls":2.5371771695548477,"bo":0.13513578812762378,"alpha":0,"eps":1.3887943864771144e-11,"w":0.010892771130333235,"teacherHabit":false,"theta":[0,0,0,0,0,0,0,0,0,0,0],"free":[],"gNorm":0.0028261795736343356},"plp":{"ba":0.5645204780754278,"bp":1.7608148383169027,"ls":2.5371771695548477,"bo":0.13513578812762378,"alpha":0,"eps":1.3887943864771144e-11,"w":0.010892771130333235,"teacherHabit":false,"theta":[-1.4117595981265837e-7,-1.4117595981265837e-7,-1.4117595981265837e-7,-1.4117595981265837e-7,-1.4117595981265837e-7,0,-1.4117595981265837e-7,-1.4117595981265837e-7,-1.4117595981265837e-7,-1.4117595981265837e-7,-1.4117595981265837e-7],"free":[-1.4117595981265837e-7,-1.4117595981265837e-7,-1.4117595981265837e-7,-1.4117595981265837e-7,-1.4117595981265837e-7,-1.4117595981265837e-7,-1.4117595981265837e-7,-1.4117595981265837e-7,-1.4117595981265837e-7,-1.4117595981265837e-7],"gNorm":0.0028261795736352286},"tp":{"ba":0.4894210214886891,"bp":1.7506493989808312,"ls":2.537176495679733,"bo":0.135188157231032,"alpha":2,"eps":0.0009999999999999996,"w":0.07838813324280877,"teacherHabit":true,"theta":[0,0,0,0,0,0,0,0,0,0,0],"free":[],"gNorm":0.0018247769378676507},"lp":{"ba":0.4894210214886891,"bp":1.7506493989808312,"ls":2.537176495679733,"bo":0.135188157231032,"alpha":2,"eps":0.0009999999999999996,"w":0.07838813324280877,"teacherHabit":true,"theta":[-2.429723090450946e-8,-2.429723090450946e-8,-2.429723090450946e-8,-2.429723090450946e-8,-2.429723090450946e-8,0,-2.429723090450946e-8,-2.429723090450946e-8,-2.429723090450946e-8,-2.429723090450946e-8,-2.429723090450946e-8],"free":[-2.429723090450946e-8,-2.429723090450946e-8,-2.429723090450946e-8,-2.429723090450946e-8,-2.429723090450946e-8,-2.429723090450946e-8,-2.429723090450946e-8,-2.429723090450946e-8,-2.429723090450946e-8,-2.429723090450946e-8],"gNorm":0.0018247769378690341}}}
+fixed-point check: 0 of 23966 teacher/learner solves stopped at 1000 rounds before converging
+done
