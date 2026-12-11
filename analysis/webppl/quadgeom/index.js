@@ -94,12 +94,6 @@ function gapMass(g, beta, upTo) {  // integral over one gap of exp(-beta * dista
   var t = Math.min(upTo, g / 2);
   return beta === 0 ? 2 * t : 2 * (1 - Math.exp(-beta * t)) / beta;
 }
-// log of (normalizer / 180): the rotation log-density relative to uniform is -beta*o - rotLogZ
-function rotLogZ(gaps, beta) {
-  var z = 0;
-  for (var i = 0; i < gaps.length; i++) { z += gapMass(gaps[i], beta, Infinity); }
-  return Math.log(z / 180);
-}
 // derivative of gapMass in beta
 function gapMassD(g, beta, upTo) {
   var t = Math.min(upTo, g / 2);
@@ -123,13 +117,6 @@ function sumAbsDev(xs, l) {
   for (var i = 0; i < xs.length; i++) { s += Math.abs(xs[i] - l); d += xs[i] > l ? -1 : (xs[i] < l ? 1 : 0); }
   return {v: s, d: d};
 }
-// probability that the shape comes out "upright" (flattest side within TOL of horizontal)
-function rotUpright(gaps, beta) {
-  var z = 0, u = 0;
-  for (var i = 0; i < gaps.length; i++) { z += gapMass(gaps[i], beta, Infinity); u += gapMass(gaps[i], beta, TOL); }
-  return u / z;
-}
-
 // ---------- base sample by importance sampling ----------
 function mulberry32(seed) {
   return function () {
@@ -233,9 +220,9 @@ function baseAtomKeys() {  // every atom with base mass, sorted
 
 // habit = shape pull exp(-betaA * a - betaP * |logr - lstar|) x flat-side pull with betaO.
 // Returns the log normalizer of the shape pull (relative to the base) and, for each atom
-// key in `keys`, the log of the habit's probability of producing that atom, together with
-// their exact derivatives in the 4 habit knobs (betaA, betaP, lstar, betaO), from one pass
-// over the base sample (used for gradient ascent).
+// key in `keys`, the log of the habit's probability of producing that atom, from one pass
+// over the base sample; plus the exact derivatives of the log normalizer in (betaA, betaP,
+// lstar), used for gradient ascent of the habit-only fit.
 var tableCache = {}, tableCacheSize = 0;
 function habitTables(betaA, betaP, lstar, betaO, keys) {
   var ck = [betaA, betaP, lstar, betaO].join(',');
@@ -248,8 +235,7 @@ function habitTables(betaA, betaP, lstar, betaO, keys) {
     logw[i] = Math.log(BASE.b[i]) - betaA * BASE.a[i] - betaP * Math.abs(BASE.logr[i] - lstar);
     if (logw[i] > mx) { mx = logw[i]; }
   }
-  var K = keys.length, mass = new Float64Array(K), dMass = [], total = 0, dTot = [0, 0, 0];
-  for (var k = 0; k < K; k++) { dMass.push([0, 0, 0, 0]); }
+  var K = keys.length, mass = new Float64Array(K), total = 0, dTot = [0, 0, 0];
   for (var j = 0; j < n; j++) {
     var wj = Math.exp(logw[j] - mx), bj = BASE.bits[j];
     var dev = BASE.logr[j] - lstar;
@@ -257,176 +243,25 @@ function habitTables(betaA, betaP, lstar, betaO, keys) {
     total += wj;
     for (var c = 0; c < 3; c++) { dTot[c] += wj * df[c]; }
     if (bj & RECT_BIT) {
-      var g = BASE.gaps[j], z = 0, dz = 0, u = 0, du = 0;
-      for (var q = 0; q < g.length; q++) {
-        z += gapMass(g[q], betaO, Infinity); dz += gapMassD(g[q], betaO, Infinity);
-        u += gapMass(g[q], betaO, TOL); du += gapMassD(g[q], betaO, TOL);
-      }
-      var U = u / z, dU = (du * z - u * dz) / (z * z);
-      var iu = idx[atomKey(bj, true)], inu = idx[atomKey(bj, false)];
-      mass[iu] += wj * U; mass[inu] += wj * (1 - U);
-      for (var c2 = 0; c2 < 3; c2++) { dMass[iu][c2] += wj * df[c2] * U; dMass[inu][c2] += wj * df[c2] * (1 - U); }
-      dMass[iu][3] += wj * dU; dMass[inu][3] -= wj * dU;
+      // a rectangle is "upright" when its rotation puts a side within TOL of horizontal
+      var g = BASE.gaps[j], z = 0, u = 0;
+      for (var q = 0; q < g.length; q++) { z += gapMass(g[q], betaO, Infinity); u += gapMass(g[q], betaO, TOL); }
+      var U = u / z;
+      mass[idx[atomKey(bj, true)]] += wj * U; mass[idx[atomKey(bj, false)]] += wj * (1 - U);
     } else {
-      var ik = idx[atomKey(bj, false)];
-      mass[ik] += wj;
-      for (var c3 = 0; c3 < 3; c3++) { dMass[ik][c3] += wj * df[c3]; }
+      mass[idx[atomKey(bj, false)]] += wj;
     }
   }
-  var logQ = [], dlogQ = [];
-  for (var k2 = 0; k2 < K; k2++) {
-    logQ.push(Math.log(mass[k2] / total));
-    dlogQ.push([0, 1, 2, 3].map(function (c4) {
-      return mass[k2] > 0 ? dMass[k2][c4] / mass[k2] - (c4 < 3 ? dTot[c4] / total : 0) : 0;
-    }));
-  }
-  var out = {logZ: mx + Math.log(total), dlogZ: dTot.map(function (x) { return x / total; }), logQ: logQ, dlogQ: dlogQ};
+  var logQ = [];
+  for (var k2 = 0; k2 < K; k2++) { logQ.push(Math.log(mass[k2] / total)); }
+  var out = {logZ: mx + Math.log(total), dlogZ: dTot.map(function (x) { return x / total; }), logQ: logQ};
   tableCache[ck] = out; tableCacheSize++;
   return out;
 }
-// effective sample size behind each atom's habit probability (a check on the integration)
-function atomESS(betaA, betaP, lstar, keys) {
-  var idx = {};
-  keys.forEach(function (k, i) { idx[k] = i; });
-  var s = keys.map(function () { return 0; }), s2 = keys.map(function () { return 0; });
-  for (var j = 0; j < BASE.b.length; j++) {
-    var wj = BASE.b[j] * Math.exp(-betaA * BASE.a[j] - betaP * Math.abs(BASE.logr[j] - lstar));
-    var i = idx[atomKey(BASE.bits[j], false)];
-    s[i] += wj; s2[i] += wj * wj;
-  }
-  return s.map(function (x, i) { return s2[i] > 0 ? x * x / s2[i] : 0; });
-}
-
-// ---------- multisets of 4 atoms: fast sums used by the teacher models ----------
-// The teacher's normalizer and the learner's posterior are sums over all multisets of 4
-// atoms (thousands of them), so they are done here. The formulas are the ones written out
-// in quads.wppl; quads.wppl checks the learner against a WebPPL Infer version.
-var MS = null;
-function setMultisets(list) {
-  var M = list.length, atoms = new Int32Array(4 * M), logMult = new Float64Array(M);
-  list.forEach(function (m, i) { for (var j = 0; j < 4; j++) { atoms[4 * i + j] = m.atoms[j]; } logMult[i] = m.logMult; });
-  MS = {n: M, atoms: atoms, logMult: logMult};
-  return M;
-}
-function lse(xs, n) {
-  var m = -Infinity;
-  for (var i = 0; i < n; i++) { if (xs[i] > m) { m = xs[i]; } }
-  if (m === -Infinity) { return -Infinity; }
-  var s = 0;
-  for (var j = 0; j < n; j++) { s += Math.exp(xs[j] - m); }
-  return m + Math.log(s);
-}
-// alpha * x with 0 * (-Infinity) = 0 (a set the learner rules out costs nothing when alpha = 0)
-function aMul(alpha, x) { return alpha === 0 ? 0 : alpha * x; }
-// learner with prior log-weights theta and per-example log-likelihoods atomLik[k][h]:
-// for every multiset, log P(target | set) and the posterior over concepts
-function student(atomLik, theta, tgt) {
-  var M = MS.n, H = theta.length, lpt = new Float64Array(M), post = new Float64Array(M * H), ll = new Float64Array(H);
-  for (var m = 0; m < M; m++) {
-    for (var h = 0; h < H; h++) {
-      ll[h] = theta[h] + atomLik[MS.atoms[4 * m]][h] + atomLik[MS.atoms[4 * m + 1]][h]
-            + atomLik[MS.atoms[4 * m + 2]][h] + atomLik[MS.atoms[4 * m + 3]][h];
-    }
-    var z = lse(ll, H);
-    lpt[m] = ll[tgt] - z;
-    for (var h2 = 0; h2 < H; h2++) { post[m * H + h2] = Math.exp(ll[h2] - z); }
-  }
-  return {lpt: lpt, post: post, H: H};
-}
-function msLogHabit(logQ, m) {
-  return MS.logMult[m] + logQ[MS.atoms[4 * m]] + logQ[MS.atoms[4 * m + 1]] + logQ[MS.atoms[4 * m + 2]] + logQ[MS.atoms[4 * m + 3]];
-}
-// log of the teacher's normalizer: sum over multisets of habit(m) * P_learner(target | m)^alpha
-var zbuf = null;
-function teachLogZ(logQ, st, alpha) {
-  if (!zbuf || zbuf.length !== MS.n) { zbuf = new Float64Array(MS.n); }
-  for (var m = 0; m < MS.n; m++) { zbuf[m] = msLogHabit(logQ, m) + aMul(alpha, st.lpt[m]); }
-  return lse(zbuf, MS.n);
-}
-// alpha * sum over observed sets of log P_learner(target | set); counts[m] = sets with multiset m
-function teachObs(counts, st, alpha) {
-  var s = 0;
-  for (var m = 0; m < MS.n; m++) { if (counts[m] > 0) { s += counts[m] * aMul(alpha, st.lpt[m]); } }
-  return s;
-}
-// MIXTURE (each person a teacher with probability w, else habit only). Given the teacher's
-// log normalizer lZ, the extra log-likelihood over the habit is, summed over observed sets,
-//   sum_m counts[m] * log(w * P_learner(target | m)^alpha / Z + 1 - w)
-function mixObs(counts, st, alpha, lZ, w) {
-  var s = 0;
-  for (var m = 0; m < MS.n; m++) {
-    if (counts[m] > 0) { s += counts[m] * Math.log(w * Math.exp(aMul(alpha, st.lpt[m]) - lZ) + 1 - w); }
-  }
-  return s;
-}
-// derivative of the mixture term (mixObs) in each atom's log habit probability logQ_k:
-//   -(sum over observed sets of their teacher responsibility) x E_teacher[count of atom k]
-function mixGradLogQ(counts, logQ, st, alpha, w) {
-  var lZ = teachLogZ(logQ, st, alpha), M = MS.n, neff = 0, E = new Float64Array(logQ.length);
-  for (var m = 0; m < M; m++) {
-    var r = Math.exp(aMul(alpha, st.lpt[m]) - lZ);
-    if (counts[m] > 0) { var d = w * r + 1 - w; neff += d > 0 ? counts[m] * w * r / d : 0; }
-    var tw = Math.exp(msLogHabit(logQ, m) + aMul(alpha, st.lpt[m]) - lZ);
-    if (tw > 0) { for (var j = 0; j < 4; j++) { E[MS.atoms[4 * m + j]] += tw; } }
-  }
-  var G = [];
-  for (var k = 0; k < logQ.length; k++) { G.push(-neff * E[k]); }
-  return G;
-}
-
-// gradient (per set) of the mixture log-likelihood in alpha and theta. Each observed set
-// counts toward the teacher with its responsibility w r / (w r + 1 - w), r = P^alpha / Z.
-function mixGradient(counts, n, logQ, st, alpha, theta, tgt, priorSd, w) {
-  var lZ = teachLogZ(logQ, st, alpha), H = st.H, M = MS.n, cr = new Float64Array(M), neff = 0;
-  for (var m = 0; m < M; m++) {
-    if (counts[m] > 0) {
-      var r = Math.exp(aMul(alpha, st.lpt[m]) - lZ), d = w * r + 1 - w;
-      cr[m] = d > 0 ? counts[m] * w * r / d / n : 0;
-      neff += cr[m];
-    }
-  }
-  var gA = 0, gT = new Float64Array(H);
-  for (var m2 = 0; m2 < M; m2++) {
-    var tw = Math.exp(msLogHabit(logQ, m2) + aMul(alpha, st.lpt[m2]) - lZ);
-    // a multiset the strict learner rules out has lpt = -Infinity; cap it so that at alpha = 0
-    // the gradient stays finite (strongly negative) instead of NaN
-    var l = Math.max(st.lpt[m2], -700);
-    if (cr[m2] > 0) { gA += cr[m2] * l; }
-    if (tw > 0) { gA -= neff * tw * l; }
-    for (var h = 0; h < H; h++) { gT[h] += -(cr[m2] - neff * tw) * st.post[m2 * H + h]; }
-  }
-  var gTheta = [];
-  for (var h2 = 0; h2 < H; h2++) { gTheta.push(h2 === tgt ? 0 : alpha * gT[h2] - theta[h2] / (priorSd * priorSd * n)); }
-  return {alpha: gA, theta: gTheta};
-}
-
-// gradient (per set) of the teacher+learner-prior log-likelihood in alpha and theta
-function lpGradient(counts, n, logQ, st, alpha, theta, tgt, priorSd) {
-  var lZ = teachLogZ(logQ, st, alpha), H = st.H, gA = 0, gT = new Float64Array(H);
-  for (var m = 0; m < MS.n; m++) {
-    var tw = Math.exp(msLogHabit(logQ, m) + aMul(alpha, st.lpt[m]) - lZ), c = counts[m] / n;
-    if (c > 0) { gA += c * st.lpt[m]; }
-    if (tw > 0) { gA -= tw * st.lpt[m]; }
-    for (var h = 0; h < H; h++) {
-      // d lpt_m / d theta_h = 1(h = target) - post_m[h]; theta_target is fixed
-      gT[h] += -(c - tw) * st.post[m * H + h];
-    }
-  }
-  var gTheta = [];
-  for (var h2 = 0; h2 < H; h2++) {
-    gTheta.push(h2 === tgt ? 0 : alpha * gT[h2] - theta[h2] / (priorSd * priorSd * n));
-  }
-  return {alpha: gA, theta: gTheta};
-}
-
 function env(name, dflt) { return process.env[name] === undefined ? dflt : process.env[name]; }
 
 module.exports = {
-  env: env, setMultisets: setMultisets, student: student, teachLogZ: teachLogZ, teachObs: teachObs,
-  lpGradient: lpGradient, mixObs: mixObs, mixGradient: mixGradient, mixGradLogQ: mixGradLogQ,
-  sumRotLogZ: sumRotLogZ, sumAbsDev: sumAbsDev,
-  TOL: TOL, SIDE_TOL: SIDE_TOL, SHAPE_CONCEPTS: SHAPE_CONCEPTS,
-  features: features, rotLogZ: rotLogZ, rotUpright: rotUpright,
-  init: init, atomKey: atomKey, baseAtomKeys: baseAtomKeys,
-  habitTables: habitTables, atomESS: atomESS
+  env: env, sumRotLogZ: sumRotLogZ, sumAbsDev: sumAbsDev,
+  TOL: TOL, SHAPE_CONCEPTS: SHAPE_CONCEPTS, features: features,
+  init: init, atomKey: atomKey, baseAtomKeys: baseAtomKeys, habitTables: habitTables
 };

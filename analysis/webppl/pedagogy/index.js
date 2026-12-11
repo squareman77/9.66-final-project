@@ -10,7 +10,7 @@
 //
 // OUR CHOICES (not in the paper):
 //  - The generative model is the habit: Q(m) = habit probability of multiset m (uniform base
-//    for the no-habit models). The initial teacher draws each example from the habit
+//    for the no-habit teacher models; their non-teachers still draw from the habit). The initial teacher draws each example from the habit
 //    restricted to the concept, so a concept's size is its habit probability.
 //  - Forgiveness eps in the initial teacher: each example is, with probability eps, drawn
 //    from the habit without regard to the concept.
@@ -39,7 +39,8 @@ function aMul(a, x) { return a === 0 ? 0 : a * x; }
 // logQ[k]: log habit probability of atom k; theta[h]: prior log-weights; returns, for the
 // target concept tgt, lpt[m] = log P_L(tgt | m) at the fixed point and lZ = log of the
 // target teacher's normalizer sum_m Q(m) P_L(tgt | m)^alpha, plus iteration diagnostics.
-var MAX_ROUNDS = 100, TOL_ROUNDS = 1e-6;  // stop when no learner probability moves by more than 1e-6
+var MAX_ROUNDS = 1000, TOL_ROUNDS = 1e-6;  // stop when no learner probability moves by more than 1e-6
+var STATS = {solves: 0, unconverged: 0, worst: 0};  // solves that hit MAX_ROUNDS before the fixed point
 function solve(logQ, theta, eps, alpha, tgt) {
   var M = MS.n, H = theta.length, K = logQ.length, h, k, m, j;
   var q = logQ.map(Math.exp);
@@ -94,6 +95,8 @@ function solve(logQ, theta, eps, alpha, tgt) {
     }
     if (change < TOL_ROUNDS) { break; }
   }
+  STATS.solves++;
+  if (change >= TOL_ROUNDS) { STATS.unconverged++; if (change > STATS.worst) { STATS.worst = change; } }
   // the target teacher at the fixed point
   var lpt = new Float64Array(M);
   for (m = 0; m < M; m++) { lpt[m] = logL[m * H + tgt]; zbuf[m] = logQm[m] + aMul(alpha, lpt[m]); }
@@ -108,5 +111,20 @@ function mixLL(counts, res, alpha, w) {
   }
   return s;
 }
-module.exports = {setup: setup, solve: solve, mixLL: mixLL,
-                  setRounds: function (n) { MAX_ROUNDS = n; }};
+// mixture log-likelihood when the teacher's base is NOT the habit (no-habit teacher models):
+// teachers draw from the uniform-base teacher, everyone else from the habit, so per set
+//   log(w * P_L(tgt|m)^alpha / Z + (1 - w) * habit(set))      (densities relative to the base)
+// msList[i] = multiset of set i, hrel[i] = log habit density of set i relative to the base
+function mixLLSets(msList, hrel, res, alpha, w) {
+  var s = 0, lw = Math.log(w), l1w = Math.log(1 - w);
+  for (var i = 0; i < msList.length; i++) {
+    var a = lw + aMul(alpha, res.lpt[msList[i]]) - res.lZ, b = l1w + hrel[i];
+    var mx = a > b ? a : b;
+    s += mx === -Infinity ? -Infinity : mx + Math.log(Math.exp(a - mx) + Math.exp(b - mx));
+  }
+  return s;
+}
+module.exports = {setup: setup, solve: solve, mixLL: mixLL, mixLLSets: mixLLSets,
+                  setRounds: function (n) { MAX_ROUNDS = n; },
+                  stats: function () { return STATS; },
+                  resetStats: function () { STATS = {solves: 0, unconverged: 0, worst: 0}; return 0; }};
