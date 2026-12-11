@@ -404,5 +404,7 @@ display('check: closed-form learner matches the Infer learner (eps = 0 and 0.01)
                    return (a === l) ? 0 : Math.abs(a - l);
                  }, MULTISETS, lptFor(eps, ZERO_THETA));
                }, [0, 0.01]))).toExponential(1));
-map(evaluate, ['draw', 'teach']);
+// BLOCK=draw or BLOCK=teach runs one block only (default: both)
+var BLOCKS = csvio.env('BLOCK', 'both') === 'both' ? ['draw', 'teach'] : [csvio.env('BLOCK', 'both')];
+map(evaluate, BLOCKS);
 'done';

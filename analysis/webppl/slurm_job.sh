@@ -1,27 +1,28 @@
 #!/bin/bash
-# SLURM job array: every model fit, 3 shapes x 3 and 5 degree tolerance (6 tasks).
+# SLURM job array: every model fit, 3 shapes x 3 and 5 degree tolerance x draw/teach
+# block (12 tasks, each well under the 5-hour limit).
 # Submit from the repo root:   sbatch analysis/webppl/slurm_job.sh
-# Output: analysis/webppl/results/<shape>_tol<T>.txt (each ends with "done").
+# Output: analysis/webppl/results/<shape>_tol<T>_<block>.txt (each ends with "done").
 #SBATCH --job-name=shapes
-#SBATCH --array=0-5
+#SBATCH --array=0-11
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=8G
-#SBATCH --time=24:00:00
+#SBATCH --time=05:00:00
 #SBATCH --output=analysis/webppl/results/slurm_%A_%a.log
 
-# Node + WebPPL: a cluster module if there is one, else nvm; WebPPL installed with
-#   npm config set prefix ~/.npm-global && npm install -g webppl
-module load nodejs 2>/dev/null || { source ~/.nvm/nvm.sh && nvm use 18; }
+# Node + WebPPL: installed with nvm, and  npm config set prefix ~/.npm-global && npm install -g webppl
+source ~/.nvm/nvm.sh && nvm use 18 >/dev/null
 export PATH=~/.npm-global/bin:$PATH
 
-SHAPES=(triangles triangles rectangles rectangles quadrilaterals quadrilaterals)
-TOLS=(3 5 3 5 3 5)
-S=${SHAPES[$SLURM_ARRAY_TASK_ID]}
-T=${TOLS[$SLURM_ARRAY_TASK_ID]}
+SHAPES=(triangles rectangles quadrilaterals)
+i=$SLURM_ARRAY_TASK_ID
+S=${SHAPES[$((i / 4))]}
+T=$([ $(((i / 2) % 2)) -eq 0 ] && echo 3 || echo 5)
+B=$([ $((i % 2)) -eq 0 ] && echo draw || echo teach)
 
 cd analysis/webppl
 if [ "$S" = triangles ]; then
-  TOL=$T webppl triangles.wppl --require ./csvio --require ./trigeom
+  BLOCK=$B TOL=$T webppl triangles.wppl --require ./csvio --require ./trigeom
 else
-  TOL=$T SHAPE=$S webppl quads.wppl --require ./csvio --require ./quadgeom
-fi 2>&1 | grep -v "cache(f\|size of the cache" > results/${S}_tol$T.txt
+  BLOCK=$B TOL=$T SHAPE=$S webppl quads.wppl --require ./csvio --require ./quadgeom
+fi 2>&1 | grep -v "cache(f\|size of the cache" > results/${S}_tol${T}_${B}.txt
