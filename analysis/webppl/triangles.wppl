@@ -1,0 +1,471 @@
+// Models of the triangles people drew, fit separately to the Draw and Teach
+// blocks and compared by 10-fold cross-validation over participants.
+//
+// Run from analysis/webppl:   [TOL=3] webppl triangles.wppl --require ./csvio   (TOL defaults to 5)
+//
+// Unit of data: a SET of 4 triangles. In the Teach block that is the set drawn on
+// one screen; in the Draw block it is the participant's 4 "please draw a triangle"
+// drawings. A triangle is (shape, rotation):
+//   shape    sorted angles (small, mid, large), a point in the angle simplex
+//   rotation the direction of its sides on screen
+//
+// Shared base measure: shape uniform over the angle simplex, rotation uniform.
+// Every model is a density with respect to this, so log-likelihoods are comparable.
+//
+// Models
+//   1. uniform    shape ~ uniform over the simplex, rotation ~ uniform. No parameters.
+//   2. prototype  each triangle independently:
+//                   p(shape)    ∝ exp(-beta_shape  * d)   d = distance from equilateral in
+//                                                          the simplex (degrees)
+//                   p(rotation) ∝ exp(-beta_orient * o)   o = angle between the flattest
+//                                                          side and horizontal (degrees)
+//                 beta = 0 gives back the uniform model.
+//   3. teacher    the 4 triangles are chosen together (Shafto, Goodman & Griffiths 2014):
+//                   P(set) ∝ prod_i p_prototype(x_i) * P_learner("triangle" | set)^alpha
+//                 The learner infers a concept from the set by Bayes' rule with a uniform
+//                 prior over 7 named concepts. It is FORGIVING: each example is a uniform
+//                 random member of the concept (-> the size principle) with probability
+//                 1 - eps, or any triangle at all with probability eps. eps is fitted for
+//                 every teacher model; eps = 0 is the strict learner. alpha = 0 gives back
+//                 the prototype model.
+//   3b. teacher, no prototype   the pure Shafto teacher: P(set) ∝ P_learner("triangle" | set)^alpha
+//                 on the uniform base (shape and rotation otherwise uniform). Only alpha.
+//   4. teacher+learner prior   the teacher model, but the learner the teacher imagines
+//                 has a fitted prior over the 7 concepts instead of a uniform one:
+//                   P_learner(h | set) ∝ rho_h * prod_i 1(x_i in h) / |h|
+//                 rho = softmax(theta), theta_triangle fixed at 0 (only ratios matter), so
+//                 6 free prior weights. rho uniform gives back model 3.
+//   4b. teacher+learner prior, no prototype   model 4 with no habit (beta_shape =
+//                 beta_orient = 0): P(set) ∝ P_learner("triangle" | set)^alpha on the uniform
+//                 base, learner prior fitted. alpha + 6 prior weights.
+//
+// Concepts (tolerance TOL degrees, 5 unless set): triangle, acute, right, obtuse, isosceles,
+// scalene, equilateral.  right: |largest - 90| <= TOL;  obtuse: largest > 90 + TOL;
+// acute: largest < 90 - TOL;  isosceles: two angles within TOL;  equilateral: all within TOL of 60.
+// They are unions of 7 "atoms" (angle type x side type), so the learner only needs
+// each triangle's atom.
+
+var D = csvio.readCSV('../../data/triangles.csv');
+var TOL = csvio.env('TOL', '5') * 1;  // degrees; run with TOL=3 for the 3-degree version
+var FOLDS = csvio.env('FOLDS', '10') * 1;  // FOLDS=0 skips cross-validation (quick check)
+
+// ---------- small utilities ----------
+var sumArr = function(xs) { return reduce(function(x, acc) { return x + acc; }, 0, xs); };
+var logsumexp = function(xs) {
+  var m = reduce(function(x, acc) { return Math.max(x, acc); }, -Infinity, xs);
+  return m === -Infinity ? -Infinity : m + Math.log(sumArr(map(function(x) { return Math.exp(x - m); }, xs)));
+};
+var grid = function(lo, hi, step) {
+  return map(function(i) { return lo + i * step; }, _.range(Math.round((hi - lo) / step) + 1));
+};
+var argmaxIdx = function(xs) {  // NaN counts as -Infinity
+  var v = function(x) { return x === x ? x : -Infinity; };
+  return reduce(function(i, best) { return v(xs[i]) > v(xs[best]) ? i : best; }, 0, _.range(xs.length));
+};
+var fmt = function(x, k) { return x.toFixed(k === undefined ? 1 : k); };
+var r4 = function(x) { return Math.round(x * 1e4) / 1e4; };
+
+// ---------- geometry ----------
+// distance from equilateral in the angle simplex
+var distEq = function(s, m, l) {
+  return Math.sqrt((s - 60) * (s - 60) + (m - 60) * (m - 60) + (l - 60) * (l - 60));
+};
+// NB: WebPPL's Math.min/Math.max only look at their first two arguments
+var min3 = function(a, b, c) { return Math.min(a, Math.min(b, c)); };
+// angle between a line with direction dir (degrees) and horizontal, in [0, 90]
+var devFromHorizontal = function(dir) {
+  var y = ((dir % 180) + 180) % 180;
+  return Math.min(y, 180 - y);
+};
+var ATOMS = ['equilateral', 'acute-isosceles', 'acute-scalene', 'right-isosceles',
+             'right-scalene', 'obtuse-isosceles', 'obtuse-scalene'];
+var atomOf = function(s, m, l) {
+  if (s >= 60 - TOL && l <= 60 + TOL) { return 0; }
+  var iso = (m - s <= TOL) || (l - m <= TOL);
+  var kind = Math.abs(l - 90) <= TOL ? 1 : (l > 90 + TOL ? 2 : 0);  // 0 acute, 1 right, 2 obtuse
+  return 1 + 2 * kind + (iso ? 0 : 1);
+};
+var CONCEPTS = {
+  triangle:    [0, 1, 2, 3, 4, 5, 6],
+  acute:       [0, 1, 2],
+  right:       [3, 4],
+  obtuse:      [5, 6],
+  isosceles:   [0, 1, 3, 5],
+  scalene:     [2, 4, 6],
+  equilateral: [0]
+};
+var CONCEPT_NAMES = _.keys(CONCEPTS);
+
+// ---------- numerical integration over the shape simplex ----------
+// Sorted angles live in the sector  0 <= small <= mid <= large,  parametrized by
+// (small, large) with mid = 180 - small - large. Its area is 2700 deg^2.
+// Integrals are (area) x (mean over a fine grid of cell centers in the sector).
+var SECTOR_AREA = 2700;
+var H = 0.25;
+var SHAPE_GRID = filter(function(p) { return p !== null; },
+  _.flatten(map(function(i) {
+    var s = (i + 0.5) * H;
+    return map(function(j) {
+      var l = 60 + (j + 0.5) * H;
+      var m = 180 - s - l;
+      return (m >= s && l >= m) ? {d: distEq(s, m, l), atom: atomOf(s, m, l)} : null;
+    }, _.range(Math.round(120 / H)));
+  }, _.range(Math.round(60 / H))), true));
+var N_GRID = SHAPE_GRID.length;
+
+// For a given beta_shape: log normalizer and the probability of each atom.
+var shapeTables = cache(function(beta) {
+  var w = map(function(p) { return Math.exp(-beta * p.d); }, SHAPE_GRID);
+  var total = sumArr(w);
+  var perAtom = map(function(k) {
+    return sumArr(map2(function(wi, p) { return p.atom === k ? wi : 0; }, w, SHAPE_GRID));
+  }, _.range(ATOMS.length));
+  return {logZ: Math.log(SECTOR_AREA * total / N_GRID),
+          logQ: map(function(x) { return Math.log(x / total); }, perAtom),
+          // log of the integral of exp(-beta d) over each atom (shape density within an atom)
+          logZatom: map(function(x) { return Math.log(SECTOR_AREA * x / N_GRID); }, perAtom)};
+});
+
+// ---------- rotation ----------
+// For one triangle, o(phi) = deviation of its flattest side from horizontal when the
+// triangle is rotated so the side opposite its smallest angle has direction phi.
+// Integrals over rotation use phi on a 1-degree grid over [0, 180).
+var PHIS = _.range(180);
+var ROT_RANGE = 180;
+
+// ---------- triangles and sets ----------
+var tri = function(r) {
+  var s = r.angle_small, m = r.angle_mid, l = r.angle_large;
+  var dirs = [r.dir_opp_small, r.dir_opp_mid, r.dir_opp_large];
+  var offsets = map(function(x) { return x - dirs[0]; }, dirs);
+  return {
+    d: distEq(s, m, l),
+    o: min3(devFromHorizontal(dirs[0]), devFromHorizontal(dirs[1]), devFromHorizontal(dirs[2])),
+    oGrid: map(function(phi) {
+      return min3(devFromHorizontal(phi + offsets[0]), devFromHorizontal(phi + offsets[1]),
+                  devFromHorizontal(phi + offsets[2]));
+    }, PHIS),
+    atom: atomOf(s, m, l)
+  };
+};
+
+var makeSets = function(block) {
+  var rows = filter(function(r) { return r.block === block; }, D);
+  var pids = _.sortBy(_.uniq(map(function(r) { return r.participant_id; }, rows)));
+  return map(function(pid) {
+    var items = map(tri, filter(function(r) { return r.participant_id === pid; }, rows));
+    return {pid: pid, fold: pids.indexOf(pid) % 10, items: items};
+  }, pids);
+};
+
+// ---------- learner (teacher models) ----------
+// The learner is FORGIVING: an example is a random member of the concept with
+// probability 1 - eps, and with probability eps a sloppy example that could be any
+// triangle (uniform over the simplex):
+//   P(x | h) = (1 - eps) * 1(x in h) / |h|  +  eps
+// eps = 0 is the strict learner. eps is fitted.
+var sizes = map(function(c) {
+  return sumArr(map(function(k) { return Math.exp(shapeTables(0).logQ[k]); }, CONCEPTS[c]));
+}, CONCEPT_NAMES);
+var N_CONCEPTS = CONCEPT_NAMES.length;
+var TRI = CONCEPT_NAMES.indexOf('triangle');
+// The learner's two settings, fitted together on one grid (index e):
+//   eps     forgiveness: chance an example is sloppy and could be any shape
+//   lambda  size principle strength: P(x | h) ∝ 1(x in h) / |h|^lambda. lambda = 1 is strong
+//           sampling (small concepts that fit the examples win strongly); lambda = 0 only asks
+//           which concepts the examples fit (weak sampling).
+//   P(x | h) = (1 - eps) * 1(x in h) / |h|^lambda + eps
+var EPS_VALUES = [0].concat(map(function(i) { return Math.pow(10, -4 + 0.25 * i); }, _.range(16)), [0.75, 0.9]);  // 0, 1e-4 .. 0.56, 0.75, 0.9
+var LAMBDAS = [0, 0.25, 0.5, 0.75, 1];
+var STUDENT = _.flatten(map(function(l) { return map(function(x) { return {eps: x, lam: l}; }, EPS_VALUES); }, LAMBDAS), true);
+var studentIdx = function(eps, lam) {
+  return _.findIndex(STUDENT, {eps: eps, lam: lam});
+};
+var studentStr = function(e) { return 'eps = ' + r4(STUDENT[e].eps) + ', lambda = ' + STUDENT[e].lam; };
+
+// log P(one example of atom k | concept h), for each eps
+var atomLik = cache(function(e) {
+  var eps = STUDENT[e].eps, lam = STUDENT[e].lam;
+  return map(function(k) {
+    return map(function(h) {
+      return Math.log((1 - eps) * (CONCEPTS[CONCEPT_NAMES[h]].indexOf(k) >= 0 ? Math.pow(sizes[h], -lam) : 0) + eps);
+    }, _.range(N_CONCEPTS));
+  }, _.range(ATOMS.length));
+});
+
+// reference learner written with Infer (uniform prior); used to check the closed form below
+var learnerInfer = function(atoms, e) {
+  var post = Infer({method: 'enumerate'}, function() {
+    var h = uniformDraw(_.range(N_CONCEPTS));
+    map(function(a) { factor(atomLik(e)[a][h]); }, atoms);
+    return h;
+  });
+  return post.score(TRI);
+};
+
+// all multisets of 4 atoms, with the number of orderings each stands for
+var factorial = function(n) { return n <= 1 ? 1 : n * factorial(n - 1); };
+var K = ATOMS.length;
+var MULTISETS = map(function(ms) {
+  var counts = map(function(k) { return filter(function(a) { return a === k; }, ms).length; }, _.range(K));
+  return {atoms: ms, counts: counts,
+          logMult: Math.log(factorial(4) / reduce(function(c, acc) { return acc * factorial(c); }, 1, counts))};
+}, _.flatten(map(function(a) {
+  return _.flatten(map(function(b) {
+    return _.flatten(map(function(c) {
+      return map(function(d) { return [a, b, c, d]; }, _.range(c, K));
+    }, _.range(b, K)), true);
+  }, _.range(a, K)), true);
+}, _.range(K)), true));
+var MS_INDEX = _.fromPairs(map2(function(m, i) { return [m.atoms.join(','), i]; }, MULTISETS, _.range(MULTISETS.length)));
+var dot = function(a, b) { return sumArr(map2(function(x, y) { return x * y; }, a, b)); };
+
+// For each multiset: log P(the 4 examples | concept h), for each eps
+var msLoglik = cache(function(e) {
+  var L = atomLik(e);
+  return map(function(m) {
+    return map(function(h) { return sumArr(map(function(a) { return L[a][h]; }, m.atoms)); }, _.range(N_CONCEPTS));
+  }, MULTISETS);
+});
+// log P_learner("triangle" | m) for every multiset m, given prior log-weights theta
+// (theta[TRI] = 0; the prior's normalizer cancels in the ratio)
+var lptWithPrior = function(e, theta) {
+  return map(function(ll) {
+    return theta[TRI] + ll[TRI] - logsumexp(map2(function(t, l) { return t + l; }, theta, ll));
+  }, msLoglik(e));
+};
+var postWithPrior = function(e, theta) {
+  return map(function(ll) {
+    var z = logsumexp(map2(function(t, l) { return t + l; }, theta, ll));
+    return map2(function(t, l) { return Math.exp(t + l - z); }, theta, ll);
+  }, msLoglik(e));
+};
+var ZERO_THETA = map(function(h) { return 0; }, _.range(N_CONCEPTS));
+var EPS_START = studentIdx(EPS_VALUES[12], 1);  // eps = 0.056, lambda = 1: a second starting point for the learner-prior fits
+var WEAK_START = studentIdx(EPS_VALUES[12], 0);  // eps = 0.056, lambda = 0: a third one
+var lptUniform = cache(function(e) { return lptWithPrior(e, ZERO_THETA); });  // uniform prior
+
+// ---------- parameter grids ----------
+var BETA_S = grid(0, 0.3, 0.0025);
+var BETA_O = grid(0, 1, 0.02);
+var ALPHA = grid(0, 10, 0.1);
+
+// Per-set summaries. Every model's log-likelihood depends on a set only through
+// these, so fitting sums them once instead of revisiting every triangle.
+var summarize = function(set) {
+  return {
+    pid: set.pid, fold: set.fold,
+    dSum: sumArr(map(function(x) { return x.d; }, set.items)),
+    oSum: sumArr(map(function(x) { return x.o; }, set.items)),
+    ms: MS_INDEX[_.sortBy(map(function(x) { return x.atom; }, set.items)).join(',')],
+    // sum over the 4 triangles of the rotation log normalizer, for each beta_orient
+    logZoSum: map(function(b) {
+      return sumArr(map(function(x) {
+        return Math.log(ROT_RANGE * sumArr(map(function(o) { return Math.exp(-b * o); }, x.oGrid)) / PHIS.length);
+      }, set.items));
+    }, BETA_O)
+  };
+};
+var pool = function(sets) {
+  return {n: sets.length,
+          dSum: sumArr(map(function(s) { return s.dSum; }, sets)),
+          oSum: sumArr(map(function(s) { return s.oSum; }, sets)),
+          // number of sets with each category multiset
+          msCounts: map(function(i) { return filter(function(s) { return s.ms === i; }, sets).length; },
+                        _.range(MULTISETS.length)),
+          logZoSum: map(function(i) { return sumArr(map(function(s) { return s.logZoSum[i]; }, sets)); },
+                        _.range(BETA_O.length))};
+};
+
+// ---------- log-likelihoods of a pooled group of sets ----------
+var uniformLL = function(P) { return P.n * 4 * (-Math.log(SECTOR_AREA) - Math.log(ROT_RANGE)); };
+var shapeLL = function(P, betaS) { return -betaS * P.dSum - 4 * P.n * shapeTables(betaS).logZ; };
+var rotLL = function(P, bIdx) { return -BETA_O[bIdx] * P.oSum - P.logZoSum[bIdx]; };
+var NO_ROT = function(P) { return -4 * P.n * Math.log(ROT_RANGE); };  // uniform rotation
+
+// teacher: P(set) ∝ prod prototype(x_i) * P_learner("triangle" | set)^alpha.
+// log of the normalizer: sum over atom multisets (lpt = the learner's log P("triangle") per multiset)
+var logZteach = function(betaS, alpha, lpt) {
+  var logQ = shapeTables(betaS).logQ;
+  return logsumexp(map2(function(m, l) { return m.logMult + dot(m.counts, logQ) + alpha * l; }, MULTISETS, lpt));
+};
+// shape part of a teacher's log-likelihood (rotation is added separately); betaS = 0 is no prototype
+var teachShapeLL = function(P, betaS, alpha, lpt) {
+  return shapeLL(P, betaS) + alpha * dot(P.msCounts, lpt) - P.n * logZteach(betaS, alpha, lpt);
+};
+var teachLL = function(P, betaS, alpha, e) { return teachShapeLL(P, betaS, alpha, lptUniform(e)); };
+
+// ---------- fitting: grids and coordinate ascent ----------
+var GRID_AE = _.flatten(map(function(a) { return map(function(e) { return [a, e]; }, _.range(STUDENT.length)); }, ALPHA), true);
+var fitRotation = function(P) {
+  return argmaxIdx(map(function(i) { return rotLL(P, i); }, _.range(BETA_O.length)));
+};
+var fitPrototype = function(P) {
+  return BETA_S[argmaxIdx(map(function(b) { return shapeLL(P, b); }, BETA_S))];
+};
+var bestAE = function(P, betaS) {
+  return GRID_AE[argmaxIdx(map(function(p) { return teachLL(P, betaS, p[0], p[1]); }, GRID_AE))];
+};
+// teacher, no prototype: alpha and eps at beta_shape = 0 (and uniform rotation)
+var fitPureTeacher = function(P) { var p = bestAE(P, 0); return {alpha: p[0], e: p[1]}; };
+// teacher: (alpha, eps) on their grid, then beta_shape on its grid; repeat until stable
+var fitTeacher = function(P, bs0) {
+  var round = function(bs, k) {
+    var ae = bestAE(P, bs);
+    var b2 = BETA_S[argmaxIdx(map(function(b) { return teachLL(P, b, ae[0], ae[1]); }, BETA_S))];
+    return (k === 0 || b2 === bs) ? {betaS: b2, alpha: ae[0], e: ae[1]} : round(b2, k - 1);
+  };
+  return round(bs0, 5);
+};
+
+// --- teacher + learner prior: the learner's prior rho = softmax(theta) is fitted ---
+var lpLL = function(P, betaS, alpha, theta, e) { return teachShapeLL(P, betaS, alpha, lptWithPrior(e, theta)); };
+// fitting objective per set: log-likelihood + a weak Gaussian penalty (sd 5) on the
+// 6 free prior weights, which keeps them finite when the data barely constrain them
+var PRIOR_SD = 5;
+var lpObjective = function(P, betaS, alpha, theta, e) {
+  return (lpLL(P, betaS, alpha, theta, e) - dot(theta, theta) / (2 * PRIOR_SD * PRIOR_SD)) / P.n;
+};
+var lpGradient = function(P, betaS, alpha, theta, e) {
+  var lpt = lptWithPrior(e, theta);
+  var post = postWithPrior(e, theta);
+  var logQ = shapeTables(betaS).logQ;
+  var lZ = logZteach(betaS, alpha, lpt);
+  var tw = map2(function(m, l) { return Math.exp(m.logMult + dot(m.counts, logQ) + alpha * l - lZ); }, MULTISETS, lpt);
+  var gAlpha = dot(P.msCounts, lpt) / P.n - dot(tw, lpt);
+  // d lpt_m / d theta_h = 1(h = triangle) - post_m[h]; the 1(h = triangle) part is unused (theta_tri fixed)
+  var gTheta = map(function(h) {
+    if (h === TRI) { return 0; }
+    var obs = sumArr(map2(function(c, q) { return -c * q[h]; }, P.msCounts, post)) / P.n;
+    var exp = sumArr(map2(function(t, q) { return -t * q[h]; }, tw, post));
+    return alpha * (obs - exp) - theta[h] / (PRIOR_SD * PRIOR_SD * P.n);
+  }, _.range(N_CONCEPTS));
+  return {alpha: gAlpha, theta: gTheta};
+};
+// gradient ascent on (alpha, theta) at fixed beta_shape and eps, backtracking step, alpha >= 0
+var ascendLP = function(P, betaS, e, alpha0, theta0, iters) {
+  var go = function(alpha, theta, lr, obj, it) {
+    var g = lpGradient(P, betaS, alpha, theta, e);
+    var gA = (alpha <= 0 && g.alpha < 0) ? 0 : g.alpha;  // blocked at the boundary
+    var gNorm = Math.sqrt(dot(g.theta, g.theta) + gA * gA);
+    if (it === 0 || gNorm < 1e-6) { return {alpha: alpha, theta: theta, obj: obj, gNorm: gNorm}; }
+    var tryStep = function(r) {
+      var a2 = Math.max(0, alpha + r * g.alpha);
+      var t2 = map2(function(t, d) { return t + r * d; }, theta, g.theta);
+      var o2 = lpObjective(P, betaS, a2, t2, e);
+      return (o2 >= obj || r < 1e-8) ? {alpha: a2, theta: t2, obj: o2, r: r} : tryStep(r / 2);
+    };
+    var nx = tryStep(lr);
+    return go(nx.alpha, nx.theta, nx.r * 1.5, nx.obj, it - 1);
+  };
+  return go(alpha0, theta0, 1, lpObjective(P, betaS, alpha0, theta0, e), iters);
+};
+// coordinate ascent: (alpha, theta) by gradient ascent, then eps on its grid, then
+// beta_shape on its grid (skipped when there is no prototype); repeat
+var fitLearnerPrior = function(P, start, withPrototype) {
+  var round = function(bs, e, alpha, theta, k) {
+    var r = ascendLP(P, bs, e, alpha, theta, 1500);
+    var e2 = argmaxIdx(map(function(ei) { return lpObjective(P, bs, r.alpha, r.theta, ei); }, _.range(STUDENT.length)));
+    var b2 = withPrototype ? BETA_S[argmaxIdx(map(function(b) { return lpLL(P, b, r.alpha, r.theta, e2); }, BETA_S))] : 0;
+    return (k === 0 || (b2 === bs && e2 === e)) ? {betaS: b2, e: e2, alpha: r.alpha, theta: r.theta, gNorm: r.gNorm}
+                                                : round(b2, e2, r.alpha, r.theta, k - 1);
+  };
+  // two starting points: the given (alpha, eps), and a strong, forgiving teacher (alpha = 1,
+  // eps = 0.056). The second matters: starting near alpha = 0 with a uniform prior, alpha can
+  // reach 0, where the prior has no effect and the ascent stops. Keep the better fit.
+  var starts = [[Math.max(start.alpha, 0.05), Math.max(start.e, 1)], [1, EPS_START], [1, WEAK_START]];  // eps > 0 at the start
+  var fits = map(function(st) { return round(start.betaS, st[1], st[0], ZERO_THETA, 5); }, starts);
+  return fits[argmaxIdx(map(function(r) { return lpObjective(P, r.betaS, r.alpha, r.theta, r.e); }, fits))];
+};
+var priorProbs = function(theta) {
+  var z = logsumexp(theta);
+  return map(function(t) { return Math.exp(t - z); }, theta);
+};
+
+// ---------- evaluation ----------
+var MODELS = ['uniform', 'teacher, no prototype', 'teacher+prior, no proto', 'prototype', 'teacher',
+              'teacher+learner prior'];
+var N_PARAMS = {uniform: 0, 'teacher, no prototype': 3, 'teacher+prior, no proto': 9, prototype: 2, teacher: 5,
+                'teacher+learner prior': 11};
+
+// fit every model on `train`; return the fitted parameters
+var fitAll = function(train) {
+  var bs = fitPrototype(train);
+  var tp = fitTeacher(train, bs);
+  var ap = fitPureTeacher(train);
+  return {bo: fitRotation(train), bs: bs, tp: tp, ap: ap,
+          plp: fitLearnerPrior(train, {betaS: 0, e: ap.e, alpha: ap.alpha}, false),
+          lp: fitLearnerPrior(train, tp, true)};
+};
+// log-likelihood of `test` under every model with parameters `f`
+var scoreAll = function(test, f) {
+  var rot = rotLL(test, f.bo);
+  return {uniform: uniformLL(test),
+          'teacher, no prototype': teachLL(test, 0, f.ap.alpha, f.ap.e) + NO_ROT(test),
+          'teacher+prior, no proto': lpLL(test, 0, f.plp.alpha, f.plp.theta, f.plp.e) + NO_ROT(test),
+          prototype: shapeLL(test, f.bs) + rot,
+          teacher: teachLL(test, f.tp.betaS, f.tp.alpha, f.tp.e) + rot,
+          'teacher+learner prior': lpLL(test, f.lp.betaS, f.lp.alpha, f.lp.theta, f.lp.e) + rot};
+};
+
+var showPrior = function(theta) {
+  map2(function(c, p) { display('      ' + _.padEnd(c, 12) + fmt(p, 3)); }, CONCEPT_NAMES, priorProbs(theta));
+};
+var evaluate = function(block) {
+  var sets = map(summarize, makeSets(block));
+  var all = pool(sets);
+  var f = fitAll(all);
+  var full = scoreAll(all, f);
+
+  // 10-fold cross-validation over participants
+  var cv = map(function(k) {
+    var fk = fitAll(pool(filter(function(s) { return s.fold !== k; }, sets)));
+    return extend(scoreAll(pool(filter(function(s) { return s.fold === k; }, sets)), fk),
+                  {params: map(r4, [BETA_O[fk.bo], fk.bs, fk.ap.alpha, STUDENT[fk.ap.e].eps, STUDENT[fk.ap.e].lam, fk.tp.betaS, fk.tp.alpha, STUDENT[fk.tp.e].eps, STUDENT[fk.tp.e].lam,
+                                    fk.plp.alpha, STUDENT[fk.plp.e].eps, STUDENT[fk.plp.e].lam, fk.lp.betaS, fk.lp.alpha, STUDENT[fk.lp.e].eps, STUDENT[fk.lp.e].lam])});
+  }, _.range(FOLDS));
+  var cvTotal = function(m) { return sumArr(map(function(r) { return r[m]; }, cv)); };
+
+  display('\n=== ' + block.toUpperCase() + ' block: ' + sets.length + ' sets of 4 triangles ===');
+  display('fitted on all data:');
+  display('  beta_orient = ' + r4(BETA_O[f.bo]) + '  (shared by all models with a prototype)');
+  display('  prototype: beta_shape = ' + r4(f.bs));
+  display('  teacher, no prototype: alpha = ' + r4(f.ap.alpha) + ', ' + studentStr(f.ap.e));
+  display('  teacher:   beta_shape = ' + r4(f.tp.betaS) + ', alpha = ' + r4(f.tp.alpha) + ', ' + studentStr(f.tp.e));
+  display('  teacher+prior, no proto: alpha = ' + r4(f.plp.alpha) + ', ' + studentStr(f.plp.e) +
+          '  (gradient norm at fit ' + f.plp.gNorm.toExponential(1) + ')');
+  display('    learner prior over concepts (uniform would be ' + fmt(1 / N_CONCEPTS, 3) + ' each):');
+  showPrior(f.plp.theta);
+  display('  teacher+learner prior: beta_shape = ' + r4(f.lp.betaS) + ', alpha = ' + r4(f.lp.alpha) +
+          ', ' + studentStr(f.lp.e) + '  (gradient norm at fit ' + f.lp.gNorm.toExponential(1) + ')');
+  display('    learner prior over concepts:');
+  showPrior(f.lp.theta);
+  display('log-likelihood in nats (higher is better); held-out = 10-fold CV over participants');
+  display('  model                    params   fit to all data    held-out    held-out vs uniform');
+  map(function(m) {
+    display('  ' + _.padEnd(m, 24) + ' ' + _.padEnd('' + N_PARAMS[m], 8) + ' ' + _.padStart(fmt(full[m]), 12) + '    ' +
+            _.padStart(fmt(cvTotal(m)), 10) + '    ' + _.padStart(fmt(cvTotal(m) - cvTotal('uniform')), 10));
+  }, MODELS);
+  display('  per-fold [beta_orient, beta_shape(proto), alpha, eps, lambda (teacher no proto), beta_shape, alpha, eps, lambda (teacher), ' +
+          'alpha, eps, lambda (+prior no proto), beta_shape, alpha, eps, lambda (+prior)]:');
+  map(function(r) { display('    ' + JSON.stringify(r.params)); }, cv);
+  return block;
+};
+
+display('concept sizes (fraction of the shape simplex), tolerance ' + TOL + ' deg:');
+map2(function(c, s) { display('  ' + _.padEnd(c, 12) + fmt(s, 4)); }, CONCEPT_NAMES, sizes);
+display('grid bounds: beta_shape ' + BETA_S[0] + '-' + BETA_S[BETA_S.length - 1] +
+        ', beta_orient ' + BETA_O[0] + '-' + BETA_O[BETA_O.length - 1] +
+        ', alpha ' + ALPHA[0] + '-' + ALPHA[ALPHA.length - 1] +
+        ', eps 0 and ' + r4(EPS_VALUES[1]) + '-' + r4(EPS_VALUES[EPS_VALUES.length - 1]) + ', lambda ' + LAMBDAS.join('/') +
+        ' (a fit at a bound means widen the grid)');
+display('check: closed-form learner matches the Infer learner (eps = 0, lambda = 1 and eps = 0.01, lambda = 0.5), max |diff| = ' +
+        reduce(function(x, acc) { return Math.max(x, acc); }, 0,
+               _.flatten(map(function(e) {
+                 return map2(function(m, l) {
+                   var a = learnerInfer(m.atoms, e);
+                   return (a === l) ? 0 : Math.abs(a - l);
+                 }, MULTISETS, lptUniform(e));
+               }, [studentIdx(0, 1), studentIdx(EPS_VALUES[9], 0.5)]))).toExponential(1));
+map(evaluate, ['draw', 'teach']);
+'done';

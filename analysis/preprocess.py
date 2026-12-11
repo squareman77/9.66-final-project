@@ -1,134 +1,161 @@
 """
-Turn data/drawings.csv (exported from the Google Sheet) into data/triangles.json
-for modeling.
+Turn data/drawings.csv (exported from the Google Sheet) into one CSV per shape:
+data/triangles.csv, data/rectangles.csv, data/quadrilaterals.csv.
+No cutoffs or categories are applied here; that is left to the models.
 
-Each triangle is reduced to its shape (the three angles) and assigned one of 7
-"atoms": the finest categories (angle type x side type).
+Common columns:
+  participant_id
+  block       "draw" (just draw one) or "teach" (a set of 4 to teach the shape)
+  index       draw: 0-3, the order this participant drew this shape in (0 = first)
+              teach: 0-3, the canvas position within the set
+  perimeter   in canvas side lengths (draw canvas = 480px, teach canvas = 250px,
+              so drawings on the two canvases are on the same scale)
+  area        as a fraction of the canvas area. Computed with the same formula
+              the experiment used to reject shapes with area < 0.02 (the
+              shoelace formula; for a self-intersecting quadrilateral this is
+              the difference of its two lobes, not their sum).
 
-Also writes Monte Carlo samples of *random* triangles (vertices uniform on the
-canvas, same too-small rejection rule as the experiment). These give each atom's
-size in shape space, e.g. for a size-principle or random-triangle baseline.
+Directions ("dir_*") are the direction of a side as seen on screen, in degrees
+in [0, 180): 0 = horizontal, 90 = vertical, increasing counterclockwise.
+
+triangles.csv
+  angle_small, angle_mid, angle_large   interior angles, sorted (sum to 180)
+  dir_opp_small, dir_opp_mid, dir_opp_large
+                                        direction of the side opposite each angle
+
+rectangles.csv, quadrilaterals.csv (same columns)
+  convexity   convex | concave | self-intersecting
+  angle_1..4  interior angles in order around the shape (sum to 360; a concave
+              shape has one angle > 180). Blank if self-intersecting.
+  side_1..4   side lengths as a fraction of the perimeter; side i joins corner i
+              to corner i+1 (side_4 joins corner 4 to corner 1)
+  dir_1..4    direction of side i
+  Corners are listed counterclockwise (as seen on screen), starting at the
+  largest angle. Self-intersecting shapes have no defined angles or
+  orientation, so they keep the order the participant clicked in.
 
 Run:  python3 analysis/preprocess.py
 """
-import csv, json, math, random, collections, pathlib
+import csv, json, math, pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-CSV = ROOT / "data" / "drawings.csv"
-OUT = ROOT / "data" / "triangles.json"
+IN = ROOT / "data" / "drawings.csv"
+OUT = {s: ROOT / "data" / f"{s}s.csv" for s in ["triangle", "rectangle", "quadrilateral"]}
 
-TOL = 5.0                 # degrees: "equal" angles / "right" angle tolerance
-MIN_AREA_FRAC = 0.02      # same as CONFIG.MIN_AREA_FRAC in index.html
-N_BASE_SAMPLES = 5000
 PILOT_DATES = {"11/21/2026"}  # saved before the 11/25 wording changes
 
-ATOMS = ["equilateral", "acute-isosceles", "acute-scalene",
-         "right-isosceles", "right-scalene", "obtuse-isosceles", "obtuse-scalene"]
 
-# Concepts a learner might infer from a set of examples (unions of atoms).
-HYPOTHESES = {
-    "triangle":    ATOMS,
-    "acute":       ["equilateral", "acute-isosceles", "acute-scalene"],
-    "right":       ["right-isosceles", "right-scalene"],
-    "obtuse":      ["obtuse-isosceles", "obtuse-scalene"],
-    "isosceles":   ["equilateral", "acute-isosceles", "right-isosceles", "obtuse-isosceles"],
-    "scalene":     ["acute-scalene", "right-scalene", "obtuse-scalene"],
-    "equilateral": ["equilateral"],
-}
+# ---------- geometry (vertices in screen pixels, y pointing down) ----------
+def to_math(v):
+    """Flip y so that counterclockwise / directions match what is seen on screen."""
+    return [(x, -y) for x, y in v]
 
 
-def angles(v):
+def side_length(p, q):
+    return math.hypot(q[0] - p[0], q[1] - p[1])
+
+
+def direction(p, q):
+    """Direction of the line through p and q, degrees in [0, 180)."""
+    return math.degrees(math.atan2(q[1] - p[1], q[0] - p[0])) % 180
+
+
+def perimeter(v):
+    return sum(side_length(v[i], v[(i + 1) % len(v)]) for i in range(len(v)))
+
+
+def signed_area(v):
+    return sum(v[i][0] * v[(i + 1) % len(v)][1] - v[(i + 1) % len(v)][0] * v[i][1]
+               for i in range(len(v))) / 2
+
+
+def cross(o, a, b):
+    return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+
+def segments_cross(p, q, r, s):
+    return cross(p, q, r) * cross(p, q, s) < 0 and cross(r, s, p) * cross(r, s, q) < 0
+
+
+def interior_angles_ccw(v):
+    """Interior angles of a simple polygon whose vertices are in counterclockwise order."""
+    n = len(v)
     out = []
-    for i in range(3):
-        a, b, c = v[i], v[(i + 1) % 3], v[(i + 2) % 3]
-        u = (b[0] - a[0], b[1] - a[1]); w = (c[0] - a[0], c[1] - a[1])
-        cos = (u[0] * w[0] + u[1] * w[1]) / (math.hypot(*u) * math.hypot(*w))
-        out.append(math.degrees(math.acos(max(-1.0, min(1.0, cos)))))
-    return sorted(out)
-
-
-def atom(A):
-    if all(abs(a - 60) < TOL for a in A):
-        return "equilateral"
-    iso = (A[1] - A[0] < TOL) or (A[2] - A[1] < TOL)
-    kind = "right" if abs(A[2] - 90) < TOL else ("obtuse" if A[2] > 90 else "acute")
-    return f"{kind}-{'isosceles' if iso else 'scalene'}"
-
-
-def dist_from_equilateral(A):
-    """0 for equilateral; ~1 for very degenerate triangles."""
-    return math.sqrt(sum((a - 60) ** 2 for a in A)) / 60 / math.sqrt(6)
-
-
-def has_horizontal_side(v):
-    for i in range(3):
-        p, q = v[i], v[(i + 1) % 3]
-        ang = abs(math.degrees(math.atan2(q[1] - p[1], q[0] - p[0]))) % 180
-        if min(ang, 180 - ang) < TOL:
-            return True
-    return False
-
-
-def describe(v):
-    A = angles(v)
-    return {"atom": atom(A), "angles": [round(a, 2) for a in A],
-            "d": round(dist_from_equilateral(A), 4), "horizontal": has_horizontal_side(v)}
-
-
-def area(v):
-    return abs(sum(v[i][0] * v[(i + 1) % 3][1] - v[(i + 1) % 3][0] * v[i][1] for i in range(3))) / 2
-
-
-def base_samples(n, seed=0):
-    rng = random.Random(seed)
-    out = []
-    while len(out) < n:
-        v = [[rng.random(), rng.random()] for _ in range(3)]
-        if area(v) < MIN_AREA_FRAC:
-            continue
-        d = describe(v)
-        out.append({"atom": d["atom"], "d": d["d"]})
+    for i in range(n):
+        a, b, c = v[i - 1], v[i], v[(i + 1) % n]
+        turn = math.atan2(cross(a, b, c), (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]))
+        out.append(180 - math.degrees(turn))  # left turn -> < 180, right turn (reflex) -> > 180
     return out
 
 
+# ---------- per-shape rows ----------
+def triangle_row(v_screen, canvas):
+    v = to_math(v_screen)
+    if signed_area(v) < 0:
+        v = v[::-1]
+    angles = interior_angles_ccw(v)
+    # side opposite corner i joins corners i+1 and i+2
+    opp_dir = [direction(v[(i + 1) % 3], v[(i + 2) % 3]) for i in range(3)]
+    order = sorted(range(3), key=lambda i: angles[i])
+    return ([round(perimeter(v) / canvas, 4), round(abs(signed_area(v)) / canvas ** 2, 5)]
+            + [round(angles[i], 2) for i in order]
+            + [round(opp_dir[i], 2) for i in order])
+
+
+def quad_row(v_screen, canvas):
+    v = to_math(v_screen)
+    if segments_cross(v[0], v[1], v[2], v[3]) or segments_cross(v[1], v[2], v[3], v[0]):
+        convexity, angles = "self-intersecting", None
+    else:
+        if signed_area(v) < 0:
+            v = v[::-1]
+        angles = interior_angles_ccw(v)
+        convexity = "convex" if max(angles) < 180 else "concave"
+        start = max(range(4), key=lambda i: angles[i])
+        v, angles = v[start:] + v[:start], angles[start:] + angles[:start]
+    P = perimeter(v)
+    sides = [side_length(v[i], v[(i + 1) % 4]) / P for i in range(4)]
+    dirs = [direction(v[i], v[(i + 1) % 4]) for i in range(4)]
+    return ([convexity, round(P / canvas, 4), round(abs(signed_area(v)) / canvas ** 2, 5)]
+            + ([round(a, 2) for a in angles] if angles else [""] * 4)
+            + [round(s, 4) for s in sides] + [round(d, 2) for d in dirs])
+
+
+HEADERS = {
+    "triangle": ["perimeter", "area", "angle_small", "angle_mid", "angle_large",
+                 "dir_opp_small", "dir_opp_mid", "dir_opp_large"],
+    "quad": ["convexity", "perimeter", "area"] + [f"angle_{i}" for i in range(1, 5)]
+            + [f"side_{i}" for i in range(1, 5)] + [f"dir_{i}" for i in range(1, 5)],
+}
+
+
 def main():
-    rows = list(csv.DictReader(open(CSV)))
+    rows = list(csv.DictReader(open(IN)))
     pilot = {r["participant_id"] for r in rows if r["received_at"] in PILOT_DATES}
-    rows = [r for r in rows if r["shape"] == "triangle" and r["participant_id"] not in pilot]
-
-    draw = collections.defaultdict(list)
-    teach = collections.defaultdict(list)
-    for r in rows:
-        v = json.loads(r["vertices"])
-        scale = 1.0 / float(r["canvas_size"])
-        rec = {**describe(v), "vertices": [[round(x * scale, 4), round(y * scale, 4)] for x, y in v]}
-        if r["block"] == "draw":
-            draw[r["participant_id"]].append((int(r["trial_index"]), rec))
-        else:
-            teach[r["participant_id"]].append((int(r["position"]), rec))
-
-    draw_out, teach_out = [], []
-    for pid in sorted(draw):
-        for rep, (_, rec) in enumerate(sorted(draw[pid], key=lambda t: t[0])):
-            draw_out.append({"pid": pid, "rep": rep, **rec})       # rep 0 = first triangle drawn
-        items = [rec for _, rec in sorted(teach[pid], key=lambda t: t[0])]
-        teach_out.append({"pid": pid, "items": items})
-
-    data = {"atoms": ATOMS, "hypotheses": HYPOTHESES, "tolerance_deg": TOL,
-            "base": base_samples(N_BASE_SAMPLES), "draw": draw_out, "teach": teach_out}
-    OUT.write_text(json.dumps(data))
-
-    base_counts = collections.Counter(s["atom"] for s in data["base"])
+    rows = [r for r in rows if r["participant_id"] not in pilot]
+    rows.sort(key=lambda r: (r["participant_id"], r["block"], int(r["trial_index"]), r["position"] or ""))
     print(f"excluded pilot participants: {sorted(pilot)}")
-    print(f"participants: {len(teach_out)}  draw triangles: {len(draw_out)}  teach sets: {len(teach_out)}")
-    print("atom            base-rate  draw(1st)  draw(all)  teach")
-    first = collections.Counter(d["atom"] for d in draw_out if d["rep"] == 0)
-    alld = collections.Counter(d["atom"] for d in draw_out)
-    tch = collections.Counter(it["atom"] for s in teach_out for it in s["items"])
-    nf, na, nt = sum(first.values()), sum(alld.values()), sum(tch.values())
-    for a in ATOMS:
-        print(f"{a:17s}{base_counts[a] / N_BASE_SAMPLES:8.3f}{first[a] / nf:10.3f}{alld[a] / na:11.3f}{tch[a] / nt:8.3f}")
-    print(f"wrote {OUT}")
+
+    for shape, path in OUT.items():
+        draw_count = {}
+        out = []
+        for r in (r for r in rows if r["shape"] == shape):
+            pid = r["participant_id"]
+            if r["block"] == "draw":  # trial_index counts all shapes; renumber within this shape
+                idx = draw_count.get(pid, 0)
+                draw_count[pid] = idx + 1
+            else:
+                idx = int(r["position"])
+            v, canvas = json.loads(r["vertices"]), float(r["canvas_size"])
+            geom = triangle_row(v, canvas) if shape == "triangle" else quad_row(v, canvas)
+            out.append([pid, r["block"], idx] + geom)
+        with open(path, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["participant_id", "block", "index"]
+                       + HEADERS["triangle" if shape == "triangle" else "quad"])
+            w.writerows(out)
+        n_draw = sum(1 for o in out if o[1] == "draw")
+        print(f"{shape:14s} participants: {len(draw_count)}  draw: {n_draw}  teach: {len(out) - n_draw}  -> {path}")
 
 
 if __name__ == "__main__":
