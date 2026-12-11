@@ -30,18 +30,19 @@
 //                   teacher  P_T(set | h) ∝ base(set) * P_L(h | set)^alpha,   alpha = 1
 //                   learner  P_L(h | set) ∝ prior(h) * P_T(set | h),          prior uniform
 //   starting from strong sampling from the base.
-//   3. teacher, no habit        everyone teaches; base = uniform.   Fitted: eps
-//   4. habit + teacher          everyone teaches; base = the habit. Fitted: habit knobs, eps
+//   3. teacher, no habit        everyone teaches; base = uniform.   Nothing fitted
+//   4. habit + teacher          everyone teaches; base = the habit. Fitted: habit knobs
 //   5. mix: teacher no habit    each person is a teacher of model 3 with probability w, otherwise
-//                               draws from the habit.               Fitted: habit knobs, eps, w
+//                               draws from the habit.               Fitted: habit knobs, w
 //   6. mix: habit + teacher     each person is a teacher of model 4 with probability w, otherwise
-//                               draws from the same habit.          Fitted: habit knobs, eps, w
+//                               draws from the same habit.          Fitted: habit knobs, w
 //                 What matches the paper: the two equations, the fixed-point iteration, the
 //                 strong-sampling start (all examples are positive), alpha = 1, uniform prior.
 //                 OUR ADDITIONS (not in the paper): the habit as the base (concept sizes are then
-//                 habit probabilities); forgiveness eps in the starting teacher (each example is
-//                 drawn from the base regardless of the concept with probability eps); the mixtures.
-//                 (Earlier runs with fitted alpha and fitted priors: results/old/fitted_alpha/.)
+//                 habit probabilities); the mixtures.
+//                 A set with an example outside the target concept has probability 0 under a
+//                 teacher, so models 3 and 4 score -Infinity if any set has one (rectangles).
+//                 (Earlier runs with fitted alpha, priors and forgiveness eps: results/old/fitted_alpha/.)
 //
 // Fitting: every model is fit by maximum likelihood with projected gradient ascent
 // (numerical gradients) from a few starting points, keeping the best. See `ascend`.
@@ -291,18 +292,16 @@ var S_BS = {kind: 'pos', scale: 0.05}, S_BO = {kind: 'pos', scale: 0.1},
 // above 1 the learner becomes all-or-nothing, so the likelihood is flat in alpha with jumps;
 // below 1 the learner learns nothing. Those runs are in results/old/fitted_alpha/.)
 var ALPHA = 1;
-// Starting points for the teaching knobs (eps, w): the likelihood can have several peaks,
-// so first score a coarse spread of settings (cheap: the habit stays at the prototype fit)
-// and start gradient ascent from the best few of them.
-var SEED_EPS = [0, 0.001, 0.01, 0.05, 0.2, 0.5, 0.8];
+// The learner starts from plain strong sampling: no forgiveness for examples outside a concept.
+var EPS = 0;
+// Starting points for w: score a coarse spread with the habit at its habit-only fit, and start
+// gradient ascent from the best few.
 var SEED_W = [0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1];
-var SEED_GRID = _.flatten(map(function(e) { return map(function(w) { return [e, w]; }, SEED_W); }, SEED_EPS), true);
 var N_SEEDS = 4;
-var teachSeeds = function(scoreFn, mixed) {  // scoreFn([eps, w]) -> log-likelihood
+var teachSeeds = function(scoreFn) {  // scoreFn(w) -> log-likelihood
   // (lodash can't call WebPPL functions, so sort on a stored key)
-  var grid = mixed ? SEED_GRID : map(function(e) { return [e, 1]; }, SEED_EPS);
-  var scored = map(function(t) { var v = scoreFn(t); return {t: t, key: v === v ? -v : Infinity}; }, grid);
-  return map(function(x) { return x.t; }, _.take(_.sortBy(scored, 'key'), N_SEEDS));
+  var scored = map(function(w) { var v = scoreFn(w); return {w: w, key: v === v ? -v : Infinity}; }, SEED_W);
+  return map(function(x) { return x.w; }, _.take(_.sortBy(scored, 'key'), N_SEEDS));
 };
 
 var fitPrototype = function(P) {
@@ -311,21 +310,21 @@ var fitPrototype = function(P) {
 };
 // teacher models. withHabit: the teacher's base is the habit (else uniform).
 // mixed: a fraction w teach and the rest draw from the habit (else everyone teaches, w = 1).
-// Without either, the habit plays no part, so only eps is fitted and the habit knobs are 0.
+// Without either, the habit plays no part, so nothing is fitted and the habit knobs are 0.
 var fitTeacher = function(P, proto, withHabit, mixed) {
   var usesHabit = withHabit || mixed;
   var habit0 = [proto.bs, proto.bo];
-  var spec = (usesHabit ? [S_BS, S_BO] : []).concat([S_U], mixed ? [S_U] : []);
+  var spec = (usesHabit ? [S_BS, S_BO] : []).concat(mixed ? [S_U] : []);
   var nh = usesHabit ? 2 : 0;
   var unpack = function(p) {
     var h = usesHabit ? p : [0, 0];
-    return {bs: h[0], bo: h[1], alpha: ALPHA, eps: p[nh], w: mixed ? p[nh + 1] : 1,
+    return {bs: h[0], bo: h[1], alpha: ALPHA, eps: EPS, w: mixed ? p[nh] : 1,
             teacherHabit: withHabit, theta: ZERO_THETA};
   };
-  var starts = map(function(t) { return (usesHabit ? habit0 : []).concat(mixed ? t : [t[0]]); },
-                   teachSeeds(function(t) {
-                     return modelLL(P, unpack((usesHabit ? habit0 : []).concat(mixed ? t : [t[0]])));
-                   }, mixed));
+  var start = usesHabit ? habit0 : [];
+  var starts = mixed ? map(function(w) { return start.concat([w]); },
+                           teachSeeds(function(w) { return modelLL(P, unpack(start.concat([w]))); }))
+                     : [start];
   var r = fitFrom(function(p) { return modelLL(P, unpack(p)) / P.n; }, spec, starts, MAX_ITER);
   return extend(unpack(r.p), {gNorm: r.gNorm});
 };

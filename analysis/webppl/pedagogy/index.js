@@ -12,7 +12,7 @@
 //  - The generative model is the habit: Q(m) = habit probability of multiset m (uniform base
 //    for the no-habit teacher models; their non-teachers still draw from the habit). The initial teacher draws each example from the habit
 //    restricted to the concept, so a concept's size is its habit probability.
-//  - Forgiveness eps in the initial teacher: each example is, with probability eps, drawn
+//  - (Not used: the models pass eps = 0.) Forgiveness eps in the initial teacher: each example is, with probability eps, drawn
 //    from the habit without regard to the concept.
 //  - (alpha is passed in; the models fix it at 1, as in the paper.) Teacher/non-teacher mixture w is applied
 //    outside this module.
