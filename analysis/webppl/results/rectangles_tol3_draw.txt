@@ -1,0 +1,68 @@
+shape: rectangles, target concept: rectangle, tolerance 3 deg
+base sample: 268892 shapes inside the shape space, effective sample size 37242
+concept sizes (fraction of shapes x rotations under the base measure):
+  quadrilateral     1.00e+0
+  convex            5.00e-1
+  concave           5.00e-1
+  trapezoid         7.89e-2
+  parallelogram     9.78e-3
+  rectangle         8.04e-5
+  rhombus           2.90e-4
+  square            5.81e-6
+  kite              2.15e-2
+  upright rectangle 6.48e-6
+  upright square    4.52e-7
+atoms: 20, multisets of 4: 8855
+check: closed-form learner matches the Infer learner (eps = 0 and 0.01) on 200 multisets, max |diff| = 7.1e-15
+
+=== RECTANGLES, DRAW block: 253 sets of 4 (0 sets dropped for a self-intersecting shape), tolerance 3 deg ===
+fitted on all data:
+  prototype:               beta_angle = 0.6398, beta_prop = 2.6806, favorite proportion = 2.80, beta_orient = 0.4347, alpha = 0, eps = 0.0, w = 0  (gradient norm at fit 1.8e-3)
+  teacher, no prototype:   beta_angle = 0, beta_prop = 0, favorite proportion = 1.00, beta_orient = 0, alpha = 0.3036, eps = 1.4e-11, w = 0.8013  (gradient norm at fit 2.2e-1)
+  teacher:                 beta_angle = 0.5212, beta_prop = 2.6756, favorite proportion = 2.80, beta_orient = 0.4428, alpha = 0.0659, eps = 1.4e-11, w = 0.6224  (gradient norm at fit 2.8e-2)
+  teacher+prior, no proto: beta_angle = 0, beta_prop = 0, favorite proportion = 1.00, beta_orient = 0, alpha = 0.3015, eps = 1.4e-11, w = 0.7947  (gradient norm at fit 4.5e-1)
+    learner prior over concepts (uniform would be 0.091 each):
+      quadrilateral     0.239
+      convex            0.097
+      concave           0.085
+      trapezoid         0.047
+      parallelogram     0.068
+      rectangle         0.085
+      rhombus           0.085
+      square            0.085
+      kite              0.085
+      upright rectangle 0.038
+      upright square    0.085
+  teacher+learner prior:   beta_angle = 0.5189, beta_prop = 2.6754, favorite proportion = 2.80, beta_orient = 0.4422, alpha = 0.0675, eps = 1.4e-11, w = 0.6249  (gradient norm at fit 3.2e-2)
+    learner prior over concepts:
+      quadrilateral     0.091
+      convex            0.112
+      concave           0.090
+      trapezoid         0.126
+      parallelogram     0.084
+      rectangle         0.090
+      rhombus           0.090
+      square            0.090
+      kite              0.090
+      upright rectangle 0.046
+      upright square    0.090
+log-likelihood in nats relative to the uniform model (higher is better); held-out = 10-fold CV
+  model                    params   fit to all data    held-out
+  uniform                  0                 0.0           0.0
+  teacher, no prototype    3              3998.2        3996.5
+  teacher+prior, no proto  13             4077.2        4075.8
+  prototype                4              9709.2        9677.3
+  teacher                  7              9787.7        9750.1
+  teacher+learner prior    17             9791.4        9754.1
+  per-fold [beta_angle, beta_prop, log favorite proportion, beta_orient, alpha, eps, w] for prototype, teacher no proto, teacher, +prior no proto, +prior:
+    [[0.6419,2.6385,1.0279,0.4519,0,0,0],[0,0,0,0,0.3045,0,0.8059],[0.5158,2.626,1.0279,0.4614,0.0697,0,0.6412],[0,0,0,0,0.3028,0,0.7994],[0.5136,2.6259,1.0278,0.4605,0.0716,0,0.6423]]
+    [[0.6671,2.5874,1.0565,0.4478,0,0,0],[0,0,0,0,0.3014,0,0.8006],[0.564,2.5839,1.0566,0.4547,0.0601,0,0.5716],[0,0,0,0,0.3002,0,0.7933],[0.5611,2.5837,1.0566,0.4542,0.062,0,0.5759]]
+    [[0.632,2.7223,1.0308,0.429,0,0,0],[0,0,0,0,0.3015,0,0.8025],[0.5134,2.7199,1.0308,0.4359,0.0642,0,0.6333],[0,0,0,0,0.3014,0,0.7951],[0.5122,2.7198,1.0308,0.4353,0.0656,0,0.6296]]
+    [[0.6381,2.8834,0.9845,0.4293,0,0,0],[0,0,0,0,0.3043,0,0.7992],[0.5205,2.8838,0.984,0.4365,0.0653,0,0.6244],[0,0,0,0,0.3018,0,0.7929],[0.5191,2.8838,0.9839,0.4359,0.067,0,0.6214]]
+    [[0.6416,2.6215,1.0284,0.4162,0,0,0],[0,0,0,0,0.3034,0,0.7997],[0.5273,2.6191,1.0285,0.4228,0.0632,0,0.6118],[0,0,0,0,0.3011,0,0.7932],[0.525,2.6189,1.0285,0.4222,0.065,0,0.6149]]
+    [[0.628,2.6959,1.0423,0.429,0,0,0],[0,0,0,0,0.3035,0,0.7994],[0.5053,2.698,1.0402,0.437,0.0685,0,0.6345],[0,0,0,0,0.3016,0,0.7929],[0.5038,2.6979,1.0402,0.4363,0.0702,0,0.6327]]
+    [[0.6214,2.807,1.0022,0.4701,0,0,0],[0,0,0,0,0.3032,0,0.7954],[0.5008,2.799,1.0022,0.4788,0.0679,0,0.6279],[0,0,0,0,0.3013,0,0.7892],[0.4989,2.7989,1.0023,0.4781,0.0693,0,0.6297]]
+    [[0.6401,2.5852,1.0218,0.4152,0,0,0],[0,0,0,0,0.3045,0,0.8038],[0.5188,2.5806,1.0218,0.4227,0.0669,0,0.6307],[0,0,0,0,0.3026,0,0.7974],[0.5165,2.5804,1.0217,0.422,0.0688,0,0.6336]]
+    [[0.6553,2.6604,1.0346,0.4231,0,0,0],[0,0,0,0,0.3051,0,0.8013],[0.5387,2.6554,1.0345,0.4304,0.066,0,0.6096],[0,0,0,0,0.3036,0,0.7954],[0.5359,2.6551,1.0346,0.4297,0.068,0,0.6122]]
+    [[0.6353,2.7146,1.014,0.4465,0,0,0],[0,0,0,0,0.3044,0,0.8037],[0.5103,2.706,1.0134,0.4549,0.0687,0,0.6428],[0,0,0,0,0.3022,0,0.7973],[0.5087,2.7059,1.0133,0.4541,0.0703,0,0.6415]]
+done

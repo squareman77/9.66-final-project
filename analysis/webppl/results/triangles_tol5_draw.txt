@@ -1,0 +1,53 @@
+concept sizes (fraction of the shape simplex), tolerance 5 deg:
+  triangle    1.0000
+  acute       0.1736
+  right       0.1574
+  obtuse      0.6690
+  isosceles   0.1597
+  scalene     0.8403
+  equilateral 0.0046
+check: closed-form learner matches the Infer learner (eps = 0 and 0.01), max |diff| = 3.6e-15
+
+=== DRAW block: 253 sets of 4 triangles (tolerance 5 deg) ===
+fitted on all data:
+  prototype:               beta_shape = 0.0881, beta_orient = 0.1505, alpha = 0, eps = 0.0, w = 0  (gradient norm at fit 1.8e-5)
+  teacher, no prototype:   beta_shape = 0, beta_orient = 0, alpha = 0, eps = 1.4e-11, w = 0.05  (gradient norm at fit 0.0e+0)
+  teacher:                 beta_shape = 0.094, beta_orient = 0.1505, alpha = 40.0579, eps = 0.92, w = 0.0617  (gradient norm at fit 1.2e-4)
+  teacher+prior, no proto: beta_shape = 0, beta_orient = 0, alpha = 0, eps = 1.4e-11, w = 0.05  (gradient norm at fit 1.7e-9)
+    learner prior over concepts (uniform would be 0.143 each):
+      triangle    0.143
+      acute       0.143
+      right       0.143
+      obtuse      0.143
+      isosceles   0.143
+      scalene     0.143
+      equilateral 0.143
+  teacher+learner prior:   beta_shape = 0.1044, beta_orient = 0.1505, alpha = 20.3757, eps = 0.96, w = 0.1963  (gradient norm at fit 8.3e-4)
+    learner prior over concepts:
+      triangle    0.029
+      acute       0.673
+      right       0.241
+      obtuse      0.010
+      isosceles   0.004
+      scalene     0.041
+      equilateral 0.003
+log-likelihood in nats (higher is better); held-out = 10-fold CV over participants
+  model                    params   fit to all data    held-out    held-out vs uniform
+  uniform                  0            -13251.1      -13251.1           0.0
+  teacher, no prototype    3            -13251.1      -13251.1           0.0
+  teacher+prior, no proto  9            -13251.1      -13251.1           0.0
+  prototype                2            -11036.1      -11050.4        2200.7
+  teacher                  5            -11012.2      -11029.1        2222.0
+  teacher+learner prior    11           -10989.5      -11009.3        2241.8
+  per-fold [beta_shape, beta_orient, alpha, eps, w] for prototype, teacher no proto, teacher, +prior no proto, +prior:
+    [[0.0891,0.152,0,0,0],[0,0,0,0,0.05],[0.0951,0.152,40.0152,0.9227,0.0633],[0,0,0,0,0.05],[0.1065,0.152,20.4466,0.9619,0.207]]
+    [[0.0871,0.1527,0,0,0],[0,0,0,0,0.05],[0.0936,0.1527,40.0456,0.9201,0.0678],[0,0,0,0,0.05],[0.1019,0.1527,20.2473,0.959,0.1777]]
+    [[0.0892,0.1514,0,0,0],[0,0,0,0,0.05],[0.0956,0.1514,19.9807,0.8794,0.0742],[0,0,0,0,0.05],[0.1042,0.1514,20.3316,0.9604,0.193]]
+    [[0.086,0.1496,0,0,0],[0,0,0,0,0.05],[0.0922,0.1496,40.049,0.9217,0.0675],[0,0,0,0,0.05],[0.1033,0.1496,20.4589,0.9604,0.2105]]
+    [[0.089,0.1606,0,0,0],[0,0,0,0,0.05],[0.0956,0.1606,40.2898,0.9181,0.0651],[0,0,0,0,0.05],[0.1047,0.1606,20.4181,0.9604,0.1814]]
+    [[0.0915,0.1576,0,0,0],[0,0,0,0,0.05],[0.0985,0.1576,19.9887,0.8755,0.0766],[0,0,0,0,0.05],[0.1075,0.1576,20.539,0.9502,0.1788]]
+    [[0.0887,0.1455,0,0,0],[0,0,0,0,0.05],[0.095,0.1455,40.313,0.9207,0.0645],[0,0,0,0,0.05],[0.1069,0.1455,20.3749,0.9611,0.211]]
+    [[0.0873,0.1454,0,0,0],[0,0,0,0,0.05],[0.0932,0.1454,40.3015,0.9174,0.0606],[0,0,0,0,0.05],[0.1036,0.1454,20.2828,0.9612,0.1967]]
+    [[0.0861,0.1439,0,0,0],[0,0,0,0,0.05],[0.0908,0.1439,40.0928,0.9205,0.0508],[0,0,0,0,0.05],[0.1016,0.1439,20.2824,0.9564,0.1981]]
+    [[0.0868,0.147,0,0,0],[0,0,0,0,0.05],[0.0927,0.147,40.2161,0.9186,0.0616],[0,0,0,0,0.05],[0.103,0.147,20.4082,0.9609,0.1965]]
+done
