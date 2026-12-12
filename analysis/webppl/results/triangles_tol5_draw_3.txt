@@ -1,0 +1,14 @@
+concept sizes (fraction of the shape simplex), tolerance 5 deg:
+  triangle    1.0000
+  acute       0.1736
+  right       0.1574
+  obtuse      0.6690
+  isosceles   0.1597
+  scalene     0.8403
+  equilateral 0.0046
+check: fast recursion matches the WebPPL Infer recursion (2 rounds), max |P difference| = 3.7e-15
+
+=== DRAW block: 253 sets of 4 triangles (tolerance 5 deg) ===
+RESULT {"kind":"fold","block":"draw","fold":3,"nTest":25,"scores":{"uniform":-1309.396390288263,"habit":-1049.7756096914673,"teacher, no habit":-22942.435632596,"habit + teacher":-1596.128209743651,"mix: teacher no habit":-1048.9066657067674,"mix: habit + teacher":-1049.7813938511033},"params":{"proto":{"bs":0.08598081394606823,"bo":0.1496216859424692,"theta":[0,0,0,0,0,0,0],"alpha":0,"eps":0,"w":0,"teacherHabit":true,"gNorm":0.0000286050343805037},"tn":{"bs":0,"bo":0,"alpha":1,"eps":0,"w":1,"teacherHabit":false,"theta":[0,0,0,0,0,0,0],"gNorm":0},"th":{"bs":0.5158382031607667,"bo":0.14962159832988883,"alpha":1,"eps":0,"w":1,"teacherHabit":true,"theta":[0,0,0,0,0,0,0],"gNorm":7.1794034354870755},"mn":{"bs":0.09914932154598262,"bo":0.19693695792734048,"alpha":1,"eps":0,"w":0.10651331970596101,"teacherHabit":false,"theta":[0,0,0,0,0,0,0],"gNorm":0.000027082794153772328},"mh":{"bs":0.08600334774311875,"bo":0.14962140495834433,"alpha":1,"eps":0,"w":0.002301522653592854,"teacherHabit":true,"theta":[0,0,0,0,0,0,0],"gNorm":0.0006603908320354791}}}
+fixed-point check: 0 of 29823 teacher/learner solves stopped at 1000 rounds before converging
+done

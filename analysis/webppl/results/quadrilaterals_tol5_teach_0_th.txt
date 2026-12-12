@@ -1,0 +1,21 @@
+shape: quadrilaterals, target concept: quadrilateral, tolerance 5 deg
+base sample: 268892 shapes inside the shape space, effective sample size 37242
+concept sizes (fraction of shapes x rotations under the base measure):
+  quadrilateral     1.00e+0
+  convex            5.00e-1
+  concave           5.00e-1
+  trapezoid         1.27e-1
+  parallelogram     2.19e-2
+  rectangle         3.61e-4
+  rhombus           3.86e-4
+  square            1.20e-5
+  kite              2.15e-2
+  upright rectangle 4.84e-5
+  upright square    1.48e-6
+atoms: 20, multisets of 4: 8855
+(the recursive teacher/learner solver is checked against a WebPPL Infer version in triangles.wppl)
+
+=== QUADRILATERALS, TEACH block: 247 sets of 4 (6 dropped for a self-intersecting shape), tolerance 5 deg ===
+RESULT {"kind":"fold","block":"teach","fold":0,"nTest":25,"scores":{"uniform":0,"habit":115.0383722854252,"habit + teacher":20.65882591565071},"params":{"proto":{"ba":0.0337338804014445,"bp":0.7944232782411642,"ls":0,"bo":0.06477903204233547,"alpha":0,"eps":0,"w":0,"theta":[0,0,0,0,0,0,0,0,0,0,0],"teacherHabit":true,"gNorm":0.00022445848801552783},"th":{"ba":0.04952596069553938,"bp":0.8973502641296482,"ls":0,"bo":0.06477853197952314,"alpha":1,"eps":0,"w":1,"teacherHabit":true,"theta":[0,0,0,0,0,0,0,0,0,0,0],"gNorm":0.00016176591629240772}}}
+fixed-point check: 0 of 1816 teacher/learner solves stopped at 1000 rounds before converging
+done
