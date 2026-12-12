@@ -18,7 +18,7 @@ analysis/webppl/
   trigeom/, quadgeom/         features and normalizing constants of the habit, in JS
   csvio/                      reads CSVs and environment variables
   slurm_job.sh, combine.py    run everything on a SLURM cluster; build the results tables
-  results/                    final results; results/old/ has superseded models
+  results/                    final results
 ```
 
 ## Models

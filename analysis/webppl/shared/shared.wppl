@@ -26,7 +26,6 @@
 //   The pure teacher models (teacher, teacherHabit) give some observed sets probability 0 at the
 //   fixed point, for every task: their true log-likelihood is -Infinity. A finite (very
 //   negative) score only reflects where the iteration was stopped.
-//   Earlier runs that also fitted alpha, the prior and a forgiveness term: results/old/.
 //
 // FITTING: maximum likelihood by projected gradient ascent with a backtracking line search
 // (`ascend`), from a few starting points, keeping the best.
