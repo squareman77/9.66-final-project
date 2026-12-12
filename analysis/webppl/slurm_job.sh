@@ -20,7 +20,7 @@ set -o pipefail   # so a WebPPL crash shows up as FAILED
 
 PIECES=(all 0 1 2 3 4 5 6 7 8 9)
 BLOCKS=(draw teach)
-MODELS=(tn th mn mh)
+MODELS=(teacher teacherHabit mixTeacher mixTeacherHabit)
 SHAPES=(rectangles quadrilaterals)
 i=$SLURM_ARRAY_TASK_ID
 export TOL=5
@@ -28,13 +28,13 @@ export TOL=5
 cd analysis/webppl
 if [ $i -lt 22 ]; then
   export FOLD=${PIECES[$((i % 11))]} BLOCK=${BLOCKS[$((i / 11))]}
-  webppl triangles.wppl --require ./csvio --require ./trigeom --require ./pedagogy 2>&1 \
+  webppl triangles.wppl --require ./csvio --require ./trigeom --require ./pedagogy --require ./shared 2>&1 \
     | grep -v "cache(f\|size of the cache" > results/triangles_tol5_${BLOCK}_${FOLD}.txt
 else
   i=$((i - 22))
   export MODEL=${MODELS[$((i % 4))]}; i=$((i / 4))
   export FOLD=${PIECES[$((i % 11))]}; i=$((i / 11))
   export BLOCK=${BLOCKS[$((i % 2))]} SHAPE=${SHAPES[$((i / 2))]}
-  webppl quads.wppl --require ./csvio --require ./quadgeom --require ./pedagogy 2>&1 \
+  webppl quads.wppl --require ./csvio --require ./quadgeom --require ./pedagogy --require ./shared 2>&1 \
     | grep -v "cache(f\|size of the cache" > results/${SHAPE}_tol5_${BLOCK}_${FOLD}_${MODEL}.txt
 fi

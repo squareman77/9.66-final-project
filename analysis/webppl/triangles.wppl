@@ -1,156 +1,29 @@
-// Models of the triangles people drew, fit separately to the Draw and Teach
-// blocks and compared by 10-fold cross-validation over participants.
+// Models of the triangles people drew, fit separately to the draw and teach blocks and
+// compared by 10-fold cross-validation over participants. This file defines what is specific
+// to triangles; the models, fitting and evaluation are in shared/shared.wppl.
 //
 // Run from analysis/webppl:
-//   [TOL=3] [FOLDS=0] [BLOCK=draw|teach] [FOLD=all|0..9] webppl triangles.wppl --require ./csvio --require ./trigeom --require ./pedagogy
-//   TOL = concept tolerance in degrees (default 5); FOLDS=0 skips cross-validation;
-//   MODEL=tn|th|mn|mh fits the habit plus only that teacher model (default: all four):
-//   tn = teacher, no habit; th = habit + teacher; mn, mh = the mixtures with the habit.
-//   FOLD runs a single piece (the all-data fit, or one cross-validation fold) and prints a
-//   RESULT line for combine.py.
+//   [options] webppl triangles.wppl --require ./csvio --require ./trigeom --require ./pedagogy --require ./shared
+// Options (environment variables):
+//   BLOCK=draw|teach     default both
+//   FOLD=all|0..9        one piece: the all-data fit, or one fold (default: all pieces)
+//   MODEL=teacher|teacherHabit|mixTeacher|mixTeacherHabit   only that teacher model (default: all)
+//   TOL=5                concept tolerance in degrees
+//   MAX_ITER=5           steps per climb (small = quick test; default 1500)
+// Each piece prints a RESULT line, which combine.py turns into tables.
 //
-// Unit of data: a SET of 4 triangles. In the Teach block that is the set drawn on
-// one screen; in the Draw block it is the participant's 4 "please draw a triangle"
-// drawings. A triangle is (shape, rotation):
-//   shape    sorted angles (small, mid, large), a point in the angle simplex
-//   rotation the direction of its sides on screen
+// A triangle is (form, rotation):
+//   form       sorted angles (small, mid, large); uniform base measure over the angle simplex
+//   rotation   uniform over [0, 180) under the base measure
+// Habit: p(form) ∝ exp(-betaShape * d),      d = distance of the angles from 60-60-60 (degrees)
+//        p(rotation) ∝ exp(-betaOrient * o),  o = tilt of the flattest side (degrees)
 //
-// Shared base measure: shape uniform over the angle simplex, rotation uniform.
-// Every model is a density with respect to this, so log-likelihoods are comparable.
-//
-// Models
-//   1. uniform    shape ~ uniform over the simplex, rotation ~ uniform. No parameters.
-//   2. habit      each triangle independently:
-//                   p(shape)    ∝ exp(-beta_shape  * d)   d = distance from equilateral in
-//                                                          the simplex (degrees)
-//                   p(rotation) ∝ exp(-beta_orient * o)   o = angle between the flattest
-//                                                          side and horizontal (degrees)
-//   Four TEACHER models. The teacher is the recursive pedagogical model of Shafto, Goodman &
-//   Griffiths (2014, Eqs. 2-4, p. 61), solved by fixed-point iteration (pedagogy/index.js):
-//                   teacher  P_T(set | h) ∝ base(set) * P_L(h | set)^alpha,   alpha = 1
-//                   learner  P_L(h | set) ∝ prior(h) * P_T(set | h),          prior uniform
-//   starting from strong sampling from the base.
-//   3. teacher, no habit        everyone teaches; base = uniform.   Nothing fitted
-//   4. habit + teacher          everyone teaches; base = the habit. Fitted: habit knobs
-//   5. mix: teacher no habit    each person is a teacher of model 3 with probability w, otherwise
-//                               draws from the habit.               Fitted: habit knobs, w
-//   6. mix: habit + teacher     each person is a teacher of model 4 with probability w, otherwise
-//                               draws from the same habit.          Fitted: habit knobs, w
-//                 What matches the paper: the two equations, the fixed-point iteration, the
-//                 strong-sampling start (all examples are positive), alpha = 1, uniform prior.
-//                 OUR ADDITIONS (not in the paper): the habit as the base (concept sizes are then
-//                 habit probabilities); the mixtures.
-//                 A set with an example outside the target concept has probability 0 under a
-//                 teacher, so models 3 and 4 score -Infinity if any set has one (rectangles).
-//                 (Earlier runs with fitted alpha, priors and forgiveness eps: results/old/fitted_alpha/.)
-//
-// Fitting: every model is fit by maximum likelihood with projected gradient ascent
-// (numerical gradients) from a few starting points, keeping the best. See `ascend`.
-//
-// Concepts (tolerance TOL degrees, 5 unless set): triangle, acute, right, obtuse, isosceles,
-// scalene, equilateral.  right: |largest - 90| <= TOL;  obtuse: largest > 90 + TOL;
-// acute: largest < 90 - TOL;  isosceles: two angles within TOL;  equilateral: all within TOL of 60.
-// They are unions of 7 "atoms" (angle type x side type), so the learner only needs
-// each triangle's atom.
+// Concepts (TOL = 5 degrees): right: |largest - 90| <= TOL;  obtuse: largest > 90 + TOL;
+// acute: largest < 90 - TOL;  isosceles: two angles within TOL;  scalene: not isosceles;
+// equilateral: all angles within TOL of 60. They are unions of 7 atoms (see trigeom.atomOf).
 
-var D = csvio.readCSV('../../data/triangles.csv');
-var TOL = csvio.env('TOL', '5') * 1;
-var FOLDS = csvio.env('FOLDS', '10') * 1;
-var N_GRID = trigeom.init(TOL);
-
-// ---------- small utilities ----------
-var sumArr = function(xs) { return reduce(function(x, acc) { return x + acc; }, 0, xs); };
-var logsumexp = function(xs) {
-  var m = reduce(function(x, acc) { return Math.max(x, acc); }, -Infinity, xs);
-  return m === -Infinity ? -Infinity : m + Math.log(sumArr(map(function(x) { return Math.exp(x - m); }, xs)));
-};
-var argmaxIdx = function(xs) {  // NaN counts as -Infinity
-  var v = function(x) { return x === x ? x : -Infinity; };
-  return reduce(function(i, best) { return v(xs[i]) > v(xs[best]) ? i : best; }, 0, _.range(xs.length));
-};
-var dot = function(a, b) { return sumArr(map2(function(x, y) { return x * y; }, a, b)); };
-var fmt = function(x, k) { return x.toFixed(k === undefined ? 1 : k); };
-var r4 = function(x) { return Math.round(x * 1e4) / 1e4; };
-var factorial = function(n) { return n <= 1 ? 1 : n * factorial(n - 1); };
-
-// ---------- optimizer: projected gradient ascent ----------
-// A model's knobs are listed in a spec. kind 'pos': >= 0, stepped as value / scale;
-// 'unit': in (0, 1), stepped on the logit scale.
-// The objective f(params) is the log-likelihood per set. Gradients are forward differences.
-var UNIT_LIM = 25;  // logit range for 'unit' knobs (about 1e-11 .. 1 - 1e-11)
-var fromQ = function(spec, q) {
-  return map2(function(s, x) { return s.kind === 'unit' ? 1 / (1 + Math.exp(-x)) : s.scale * x; }, spec, q);
-};
-var toQ = function(spec, p) {
-  return map2(function(s, v) {
-    if (s.kind !== 'unit') { return v / s.scale; }
-    var c = Math.min(Math.max(v, 1e-11), 1 - 1e-11);
-    return Math.log(c / (1 - c));
-  }, spec, p);
-};
-var project = function(spec, q) {
-  return map2(function(s, x) {
-    return s.kind === 'pos' ? Math.max(0, x) : (s.kind === 'unit' ? Math.min(Math.max(x, -UNIT_LIM), UNIT_LIM) : x);
-  }, spec, q);
-};
-var safe = function(x) { return x === x ? x : -Infinity; };
-var ascend = function(f, spec, p0, maxIter) {  // f(params) = log-likelihood per set
-  var H_DIFF = 1e-5;
-  var val = function(q) { return safe(f(fromQ(spec, q))); };
-  var go = function(q, fq, r, it) {
-    var g = map(function(j) {
-      return (val(map2(function(x, i) { return i === j ? x + H_DIFF : x; }, q, _.range(q.length))) - fq) / H_DIFF;
-    }, _.range(q.length));
-    // a knob at its bound with the gradient pushing outward is held there
-    var gp = map2(function(gj, j) {
-      var s = spec[j];
-      var held = (s.kind === 'pos' && q[j] <= 0 && gj < 0) ||
-                 (s.kind === 'unit' && ((q[j] <= -UNIT_LIM && gj < 0) || (q[j] >= UNIT_LIM && gj > 0)));
-      return held || gj !== gj ? 0 : gj;
-    }, g, _.range(q.length));
-    var gNorm = Math.sqrt(dot(gp, gp));
-    if (it === 0 || gNorm < 1e-7) { return {p: fromQ(spec, q), f: fq, gNorm: gNorm}; }
-    var tryStep = function(rr) {
-      var q2 = project(spec, map2(function(x, d) { return x + rr * d; }, q, gp));
-      var f2 = val(q2);
-      return (f2 > fq || rr < 1e-12) ? {q: q2, f: f2, r: rr} : tryStep(rr / 2);
-    };
-    var nx = tryStep(r);
-    if (!(nx.f > fq)) { return {p: fromQ(spec, q), f: fq, gNorm: gNorm}; }
-    if (nx.f - fq < 1e-10) { return {p: fromQ(spec, nx.q), f: nx.f, gNorm: gNorm}; }
-    return go(nx.q, nx.f, nx.r * 2, it - 1);
-  };
-  var q0 = project(spec, toQ(spec, p0));
-  return go(q0, val(q0), 1, maxIter);
-};
-// run ascend from several starting points; keep the best
-var fitFrom = function(f, spec, starts, maxIter) {
-  var fits = map(function(p0) { return ascend(f, spec, p0, maxIter); }, starts);
-  return fits[argmaxIdx(map(function(r) { return r.f; }, fits))];
-};
-var MAX_ITER = csvio.env('MAX_ITER', '1500') * 1;  // steps per climb (MAX_ITER=5 for a quick smoke test)
-
-// ---------- geometry ----------
-// distance from equilateral in the angle simplex
-var distEq = function(s, m, l) {
-  return Math.sqrt((s - 60) * (s - 60) + (m - 60) * (m - 60) + (l - 60) * (l - 60));
-};
-// NB: WebPPL's Math.min/Math.max only look at their first two arguments
-var min3 = function(a, b, c) { return Math.min(a, Math.min(b, c)); };
-// angle between a line with direction dir (degrees) and horizontal, in [0, 90]
-var devFromHorizontal = function(dir) {
-  var y = ((dir % 180) + 180) % 180;
-  return Math.min(y, 180 - y);
-};
-var ATOMS = ['equilateral', 'acute-isosceles', 'acute-scalene', 'right-isosceles',
-             'right-scalene', 'obtuse-isosceles', 'obtuse-scalene'];
-var atomOf = function(s, m, l) {  // same rule as trigeom
-  if (s >= 60 - TOL && l <= 60 + TOL) { return 0; }
-  var iso = (m - s <= TOL) || (l - m <= TOL);
-  var kind = Math.abs(l - 90) <= TOL ? 1 : (l > 90 + TOL ? 2 : 0);  // 0 acute, 1 right, 2 obtuse
-  return 1 + 2 * kind + (iso ? 0 : 1);
-};
-var CONCEPTS = {
+trigeom.init(csvio.env('TOL', 5) * 1);
+var CONCEPTS = {  // the atoms in each concept
   triangle:    [0, 1, 2, 3, 4, 5, 6],
   acute:       [0, 1, 2],
   right:       [3, 4],
@@ -159,252 +32,37 @@ var CONCEPTS = {
   scalene:     [2, 4, 6],
   equilateral: [0]
 };
-var CONCEPT_NAMES = _.keys(CONCEPTS);
-var N_CONCEPTS = CONCEPT_NAMES.length;
-var TRI = CONCEPT_NAMES.indexOf('triangle');
-var SECTOR_AREA = 2700;
-var ROT_RANGE = 180;
+var LOG_UNIFORM = -Math.log(2700) - Math.log(180);  // area of the angle simplex (deg^2) x rotations (deg)
 
-// habit tables (trigeom): for beta_shape, the log normalizer of exp(-beta d) over the
-// simplex and the log probability of each atom
-var shapeTables = function(beta) { return trigeom.shapeTables(beta); };
+runTask({
+  title: 'triangles',
+  rows: csvio.readCSV('../../data/triangles.csv'),
+  item: function(r) {
+    return trigeom.features([r.angle_small, r.angle_mid, r.angle_large], [r.dir_opp_small, r.dir_opp_mid, r.dir_opp_large]);
+  },
+  conceptNames: _.keys(CONCEPTS),
+  target: 'triangle',
+  member: map(function(k) { return map(function(c) { return CONCEPTS[c].indexOf(k) >= 0; }, _.keys(CONCEPTS)); }, _.range(7)),
 
-// ---------- triangles and sets ----------
-var tri = function(r) {
-  var s = r.angle_small, m = r.angle_mid, l = r.angle_large;
-  var dirs = [r.dir_opp_small, r.dir_opp_mid, r.dir_opp_large];
-  return {
-    d: distEq(s, m, l),
-    o: min3(devFromHorizontal(dirs[0]), devFromHorizontal(dirs[1]), devFromHorizontal(dirs[2])),
-    gaps: trigeom.rotationGaps(dirs),
-    atom: atomOf(s, m, l)
-  };
-};
-var makeSets = function(block) {
-  var rows = filter(function(r) { return r.block === block; }, D);
-  var pids = _.sortBy(_.uniq(map(function(r) { return r.participant_id; }, rows)));
-  return map(function(pid) {
-    var items = map(tri, filter(function(r) { return r.participant_id === pid; }, rows));
-    return {pid: pid, fold: pids.indexOf(pid) % 10, items: items};
-  }, pids);
-};
-
-// ---------- learner and teacher (recursive, see header) ----------
-var sizes = map(function(c) {
-  return sumArr(map(function(k) { return Math.exp(shapeTables(0).logQ[k]); }, CONCEPTS[c]));
-}, CONCEPT_NAMES);
-var MEMBER = map(function(k) { return map(function(c) { return CONCEPTS[c].indexOf(k) >= 0; }, CONCEPT_NAMES); }, _.range(ATOMS.length));
-// all multisets of 4 atoms, with the number of orderings each stands for
-var K = ATOMS.length;
-var MULTISETS = map(function(ms) {
-  var counts = map(function(k) { return filter(function(a) { return a === k; }, ms).length; }, _.range(K));
-  return {atoms: ms, counts: counts,
-          logMult: Math.log(factorial(4) / reduce(function(c, acc) { return acc * factorial(c); }, 1, counts))};
-}, _.flatten(map(function(a) {
-  return _.flatten(map(function(b) {
-    return _.flatten(map(function(c) {
-      return map(function(d) { return [a, b, c, d]; }, _.range(c, K));
-    }, _.range(b, K)), true);
-  }, _.range(a, K)), true);
-}, _.range(K)), true));
-var MS_INDEX = _.fromPairs(map2(function(m, i) { return [m.atoms.join(','), i]; }, MULTISETS, _.range(MULTISETS.length)));
-pedagogy.setup(MULTISETS, MEMBER);
-// log prior weights of the learner: uniform over the concepts, as in the paper
-var ZERO_THETA = map(function(h) { return 0; }, _.range(N_CONCEPTS));
-// Reference version of the recursion written with WebPPL Infer, used only to check the
-// fast solver (pedagogy) for a few rounds: teacher and learner are each an enumerated
-// distribution, exactly Eqs. 2-3 with the habit as the generative model.
-var inferRecursion = function(logQ, eps, alpha, rounds) {
-  var q = map(function(l) { return Math.exp(l); }, logQ);
-  var size = map(function(h) { return sumArr(map2(function(qk, row) { return row[h] ? qk : 0; }, q, MEMBER)); }, _.range(N_CONCEPTS));
-  var logP0 = map2(function(qk, row) {
-    return map(function(h) { return Math.log((1 - eps) * (row[h] ? qk / size[h] : 0) + eps * qk); }, _.range(N_CONCEPTS));
-  }, q, MEMBER);
-  var logQm = map(function(m) { return m.logMult + sumArr(map(function(a) { return logQ[a]; }, m.atoms)); }, MULTISETS);
-  var learner = function(logT) {  // logT[m][h] -> P_L(h | m) for each m, by Infer
-    return map(function(i) {
-      var d = Infer({method: 'enumerate'}, function() {
-        var h = uniformDraw(_.range(N_CONCEPTS)); factor(logT[i][h]); return h;
-      });
-      return map(function(h) { return d.score(h); }, _.range(N_CONCEPTS));
-    }, _.range(MULTISETS.length));
-  };
-  var teacher = function(logL) {  // P_T(m | h) for each h, by Infer over multisets
-    var perH = map(function(h) {
-      var d = Infer({method: 'enumerate'}, function() {
-        var i = uniformDraw(_.range(MULTISETS.length)); factor(logQm[i] + alpha * logL[i][h]); return i;
-      });
-      return map(function(i) { return d.score(i); }, _.range(MULTISETS.length));
-    }, _.range(N_CONCEPTS));
-    return map(function(i) { return map(function(h) { return perH[h][i]; }, _.range(N_CONCEPTS)); }, _.range(MULTISETS.length));
-  };
-  var logT0 = map(function(m) {
-    return map(function(h) { return m.logMult + sumArr(map(function(a) { return logP0[a][h]; }, m.atoms)); }, _.range(N_CONCEPTS));
-  }, MULTISETS);
-  var go = function(logL, r) { return r === 0 ? logL : go(learner(teacher(logL)), r - 1); };
-  return go(learner(logT0), rounds);
-};
-
-// ---------- per-set summaries and pooling ----------
-var summarize = function(set) {
-  return {pid: set.pid, fold: set.fold,
-          dSum: sumArr(map(function(x) { return x.d; }, set.items)),
-          oSum: sumArr(map(function(x) { return x.o; }, set.items)),
-          gaps: map(function(x) { return x.gaps; }, set.items),
-          ms: MS_INDEX[_.sortBy(map(function(x) { return x.atom; }, set.items)).join(',')]};
-};
-var pool = function(sets) {
-  var msCounts = map(function(i) { return filter(function(s) { return s.ms === i; }, sets).length; }, _.range(MULTISETS.length));
-  return {n: sets.length,
-          dSum: sumArr(map(function(s) { return s.dSum; }, sets)),
-          oSum: sumArr(map(function(s) { return s.oSum; }, sets)),
-          gaps: _.flatten(map(function(s) { return s.gaps; }, sets), true),
-          msCounts: msCounts,
-          // per set, for the no-habit teacher models (their mixture can't be pooled)
-          sets: map(function(s) { return {ms: s.ms, h: {n: 1, dSum: s.dSum, oSum: s.oSum, gaps: s.gaps}}; }, sets)};
-};
-
-// ---------- log-likelihoods (nats) of a pooled group of sets ----------
-var uniformLL = function(P) { return P.n * 4 * (-Math.log(SECTOR_AREA) - Math.log(ROT_RANGE)); };
-var shapeLL = function(P, bs) { return -bs * P.dSum - 4 * P.n * shapeTables(bs).logZ; };
-var rotLL = function(P, bo) { return -bo * P.oSum - trigeom.sumRotLogZ(P.gaps, bo); };  // includes log(1/180) at bo = 0
-var protoLL = function(P, bs, bo) { return shapeLL(P, bs) + rotLL(P, bo); };
-// the full teacher model, given all knobs. Non-teachers always draw from the habit (bs, bo).
-// k.teacherHabit: the teacher's generative model is that same habit; then per set the
-//   log-likelihood is habit + log(w * P_teacher(set) / P_habit(set) + 1 - w).
-// Otherwise the teacher's generative model is uniform and each set is scored in full:
-//   log(w * P_teacher(set) + (1 - w) * P_habit(set)).
-var modelLL = function(P, k) {
-  if (k.teacherHabit) {
-    var res = pedagogy.solve(shapeTables(k.bs).logQ, k.theta, k.eps, k.alpha, TRI);
-    return protoLL(P, k.bs, k.bo) + pedagogy.mixLL(P.msCounts, res, k.alpha, k.w);
-  }
-  var res0 = pedagogy.solve(shapeTables(0).logQ, k.theta, k.eps, k.alpha, TRI);
-  var hrel = map(function(x) { return protoLL(x.h, k.bs, k.bo) - uniformLL(x.h); }, P.sets);
-  return uniformLL(P) + pedagogy.mixLLSets(map(function(x) { return x.ms; }, P.sets), hrel, res0, k.alpha, k.w);
-};
-
-// ---------- fitting ----------
-// knob specs
-var S_BS = {kind: 'pos', scale: 0.05}, S_BO = {kind: 'pos', scale: 0.1},
-    S_U = {kind: 'unit'};
-// alpha is fixed at 1 in every teacher model, as in Shafto, Goodman & Griffiths (2014). (Fitting it did not work: well
-// above 1 the learner becomes all-or-nothing, so the likelihood is flat in alpha with jumps;
-// below 1 the learner learns nothing. Those runs are in results/old/fitted_alpha/.)
-var ALPHA = 1;
-// The learner starts from plain strong sampling: no forgiveness for examples outside a concept.
-var EPS = 0;
-// Starting points for w: score a coarse spread with the habit at its habit-only fit, and start
-// gradient ascent from the best few.
-var SEED_W = [0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1];
-var N_SEEDS = 4;
-var teachSeeds = function(scoreFn) {  // scoreFn(w) -> log-likelihood
-  // (lodash can't call WebPPL functions, so sort on a stored key)
-  var scored = map(function(w) { var v = scoreFn(w); return {w: w, key: v === v ? -v : Infinity}; }, SEED_W);
-  return map(function(x) { return x.w; }, _.take(_.sortBy(scored, 'key'), N_SEEDS));
-};
-
-var fitPrototype = function(P) {
-  var r = fitFrom(function(p) { return protoLL(P, p[0], p[1]) / P.n; }, [S_BS, S_BO], [[0.05, 0.1]], MAX_ITER);
-  return {bs: r.p[0], bo: r.p[1], theta: ZERO_THETA, alpha: 0, eps: 0, w: 0, teacherHabit: true, gNorm: r.gNorm};
-};
-// teacher models. withHabit: the teacher's base is the habit (else uniform).
-// mixed: a fraction w teach and the rest draw from the habit (else everyone teaches, w = 1).
-// Without either, the habit plays no part, so nothing is fitted and the habit knobs are 0.
-var fitTeacher = function(P, proto, withHabit, mixed) {
-  var usesHabit = withHabit || mixed;
-  var habit0 = [proto.bs, proto.bo];
-  var spec = (usesHabit ? [S_BS, S_BO] : []).concat(mixed ? [S_U] : []);
-  var nh = usesHabit ? 2 : 0;
-  var unpack = function(p) {
-    var h = usesHabit ? p : [0, 0];
-    return {bs: h[0], bo: h[1], alpha: ALPHA, eps: EPS, w: mixed ? p[nh] : 1,
-            teacherHabit: withHabit, theta: ZERO_THETA};
-  };
-  var start = usesHabit ? habit0 : [];
-  var starts = mixed ? map(function(w) { return start.concat([w]); },
-                           teachSeeds(function(w) { return modelLL(P, unpack(start.concat([w]))); }))
-                     : [start];
-  var r = fitFrom(function(p) { return modelLL(P, unpack(p)) / P.n; }, spec, starts, MAX_ITER);
-  return extend(unpack(r.p), {gNorm: r.gNorm});
-};
-
-// ---------- evaluation ----------
-var TEACHERS = {  // [name, teacher's base is the habit?, mixture with habit-only drawers?]
-  tn: ['teacher, no habit', false, false],
-  th: ['habit + teacher', true, false],
-  mn: ['mix: teacher no habit', false, true],
-  mh: ['mix: habit + teacher', true, true]
-};
-var MODEL = csvio.env('MODEL', '');
-var FIT_KEYS = MODEL === '' ? _.keys(TEACHERS) : [MODEL];
-var MODELS = ['uniform', 'habit'].concat(map(function(m) { return TEACHERS[m][0]; }, FIT_KEYS));
-var fitAll = function(train) {
-  var proto = fitPrototype(train);
-  return _.fromPairs([['proto', proto]].concat(map(function(m) {
-    return [m, fitTeacher(train, proto, TEACHERS[m][1], TEACHERS[m][2])];
-  }, FIT_KEYS)));
-};
-var scoreAll = function(test, f) {
-  return _.fromPairs([['uniform', uniformLL(test)], ['habit', protoLL(test, f.proto.bs, f.proto.bo)]].concat(map(function(m) {
-    return [TEACHERS[m][0], modelLL(test, f[m])];
-  }, FIT_KEYS)));
-};
-
-var knobStr = function(k) {
-  return 'beta_shape = ' + r4(k.bs) + ', beta_orient = ' + r4(k.bo) + ', alpha = ' + r4(k.alpha) +
-         ', eps = ' + k.eps.toPrecision(2) + ', w = ' + r4(k.w) + '  (gradient norm at fit ' + k.gNorm.toExponential(1) + ')';
-};
-// one piece: 'all' = fit and score all data; 0..9 = fit without that fold and score it
-var runPiece = function(block, sets, piece) {
-  var k = piece === 'all' ? -1 : piece * 1;
-  var f = fitAll(pool(filter(function(s) { return s.fold !== k; }, sets)));
-  var test = k === -1 ? sets : filter(function(s) { return s.fold === k; }, sets);
-  var scores = scoreAll(pool(test), f);
-  display('RESULT ' + JSON.stringify({kind: k === -1 ? 'all' : 'fold', block: block, fold: k, nTest: test.length,
-                                      scores: scores, params: f}));
-  return {scores: scores, params: f};
-};
-var evaluate = function(block) {
-  pedagogy.resetStats();
-  var sets = map(summarize, makeSets(block));
-  var title = block.toUpperCase() + ' block: ' + sets.length + ' sets of 4 triangles (tolerance ' + TOL + ' deg)';
-  display('\n=== ' + title + ' ===');
-  var FOLD = csvio.env('FOLD', '');
-  if (FOLD !== '') {
-    runPiece(block, sets, FOLD);
-  } else {
-    var full = runPiece(block, sets, 'all');
-    var cv = map(function(k) { return runPiece(block, sets, k); }, _.range(FOLDS));
-    map(function(m) { display('  ' + _.padEnd(m, 6) + knobStr(full.params[m])); }, ['proto'].concat(FIT_KEYS));
-    display('log-likelihood in nats (higher is better); held-out = ' + FOLDS + '-fold CV over participants');
-    map(function(m) {
-      display('  ' + _.padEnd(m, 24) + _.padStart(fmt(full.scores[m]), 12) +
-              _.padStart(fmt(sumArr(map(function(r) { return r.scores[m]; }, cv))), 12));
-    }, MODELS);
-  }
-  var st = pedagogy.stats();
-  display('fixed-point check: ' + st.unconverged + ' of ' + st.solves + ' teacher/learner solves stopped at ' +
-          '1000 rounds before converging' + (st.unconverged > 0 ? ' (largest last change ' + st.worst.toExponential(1) + ')' : ''));
-  return block;
-};
-
-display('concept sizes (fraction of the shape simplex), tolerance ' + TOL + ' deg:');
-map2(function(c, s) { display('  ' + _.padEnd(c, 12) + fmt(s, 4)); }, CONCEPT_NAMES, sizes);
-var checkRecursion = function(bs, eps, alpha) {
-  var logQ = shapeTables(bs).logQ;
-  pedagogy.setRounds(2);
-  var fast = pedagogy.solve(logQ, ZERO_THETA, eps, alpha, TRI);
-  pedagogy.setRounds(1000);
-  var ref = inferRecursion(logQ, eps, alpha, 2);
-  return reduce(function(x, acc) { return Math.max(x, acc); }, 0, map2(function(r, l) {
-    var a = Math.exp(r[TRI]), b = Math.exp(l);
-    return Math.abs(a - b);
-  }, ref, fast.lpt));
-};
-display('check: fast recursion matches the WebPPL Infer recursion (2 rounds), max |P difference| = ' +
-        Math.max(checkRecursion(0, 0, 1), checkRecursion(0.05, 0.1, 3)).toExponential(1));
-// BLOCK=draw or BLOCK=teach runs one block only (default: both)
-var BLOCKS = csvio.env('BLOCK', 'both') === 'both' ? ['draw', 'teach'] : [csvio.env('BLOCK', 'both')];
-map(evaluate, BLOCKS);
-'done';
+  habitNames: ['betaShape', 'betaOrient'],
+  habitSpec: [{kind: 'pos', scale: 0.05}, {kind: 'pos', scale: 0.1}],
+  summarize: function(items) {
+    return {n: 1, dSum: sumArr(map(function(x) { return x.d; }, items)), oSum: sumArr(map(function(x) { return x.o; }, items)),
+            gaps: map(function(x) { return x.gaps; }, items)};
+  },
+  pool: function(hs) {
+    return {n: hs.length, dSum: sumArr(map(function(h) { return h.dSum; }, hs)), oSum: sumArr(map(function(h) { return h.oSum; }, hs)),
+            gaps: _.flatten(map(function(h) { return h.gaps; }, hs), true)};
+  },
+  uniformLL: function(h) { return h.n * 4 * LOG_UNIFORM; },
+  habitLL: function(h, p) {
+    var formLL = -p[0] * h.dSum - 4 * h.n * trigeom.shapeTables(p[0]).logZ;
+    var rotationLL = -p[1] * h.oSum - trigeom.sumRotLogZ(h.gaps, p[1]);
+    return formLL + rotationLL;
+  },
+  atomLogProbs: function(p) { return trigeom.shapeTables(p[0]).logQ; },
+  habitStarts: function(h) { return [[0.05, 0.1]]; },  // one is enough: habitLL is concave
+  checkHabit: [0.05, 0.1],
+  nSeeds: 4,
+  maxIter: 1500
+});

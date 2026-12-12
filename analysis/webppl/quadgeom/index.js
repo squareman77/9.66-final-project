@@ -204,8 +204,8 @@ function init(n, seed) {
   return {drawn: n, inside: nIn, volume: wsum / n, ess: wsum * wsum / w2sum};
 }
 
-// ---------- atoms: the student only sees which concepts a shape is in.
-// atom key = shape-concept bits, plus "upright" for rectangles (the student also has the
+// ---------- atoms: the learner only sees which concepts a shape is in.
+// atom key = shape-concept bits, plus "upright" for rectangles (the learner also has the
 // concepts "upright rectangle" and "upright square"). ----------
 var RECT_BIT = 1 << C_IDX.rectangle;
 function atomKey(bits, upright) { return bits * 2 + ((bits & RECT_BIT) && upright ? 1 : 0); }
@@ -258,10 +258,9 @@ function habitTables(betaA, betaP, lstar, betaO, keys) {
   tableCache[ck] = out; tableCacheSize++;
   return out;
 }
-function env(name, dflt) { return process.env[name] === undefined ? dflt : process.env[name]; }
 
 module.exports = {
-  env: env, sumRotLogZ: sumRotLogZ, sumAbsDev: sumAbsDev,
+  sumRotLogZ: sumRotLogZ, sumAbsDev: sumAbsDev,
   TOL: TOL, SHAPE_CONCEPTS: SHAPE_CONCEPTS, features: features,
   init: init, atomKey: atomKey, baseAtomKeys: baseAtomKeys, habitTables: habitTables
 };

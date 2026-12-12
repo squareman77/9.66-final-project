@@ -12,13 +12,17 @@
 var GRID = null;  // {d: Float64Array, atom: Int32Array}
 
 function distEq(s, m, l) { return Math.sqrt((s - 60) * (s - 60) + (m - 60) * (m - 60) + (l - 60) * (l - 60)); }
-function atomOf(s, m, l, tol) {  // same rule as triangles.wppl
+// atoms: 0 equilateral, 1 acute-isosceles, 2 acute-scalene, 3 right-isosceles, 4 right-scalene,
+// 5 obtuse-isosceles, 6 obtuse-scalene
+var TOL = null;  // degrees, set by init
+function atomOf(s, m, l, tol) {
   if (s >= 60 - tol && l <= 60 + tol) { return 0; }
   var iso = (m - s <= tol) || (l - m <= tol);
   var kind = Math.abs(l - 90) <= tol ? 1 : (l > 90 + tol ? 2 : 0);
   return 1 + 2 * kind + (iso ? 0 : 1);
 }
 function init(tol) {
+  TOL = tol;
   var H = 0.25, d = [], atom = [];
   for (var i = 0; i < 60 / H; i++) {
     var s = (i + 0.5) * H;
@@ -57,4 +61,11 @@ function sumRotLogZ(gapsList, beta) {
   return s;
 }
 
-module.exports = {init: init, shapeTables: shapeTables, rotationGaps: rotationGaps, sumRotLogZ: sumRotLogZ};
+function devFromHorizontal(d) { var y = ((d % 180) + 180) % 180; return Math.min(y, 180 - y); }
+// features of a drawn triangle: sorted angles and the directions of the sides opposite them
+function features(angles, dirs) {
+  return {d: distEq(angles[0], angles[1], angles[2]), o: Math.min.apply(null, dirs.map(devFromHorizontal)),
+          gaps: rotationGaps(dirs), atom: atomOf(angles[0], angles[1], angles[2], TOL)};
+}
+
+module.exports = {init: init, features: features, shapeTables: shapeTables, sumRotLogZ: sumRotLogZ};

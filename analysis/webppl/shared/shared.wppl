@@ -1,0 +1,316 @@
+// Everything the triangle and quadrilateral models have in common: the six models, the
+// fitting, and the cross-validation. triangles.wppl and quads.wppl each describe one kind of
+// shape in a `task` object and pass it to runTask (see the bottom of this file).
+//
+// Unit of data: a SET of 4 drawings (one participant, one block). Every model is a density over
+// sets with respect to the same base measure (the uniform model), so log-likelihoods of
+// different models are comparable.
+//
+// MODELS
+//   uniform           all forms and rotations equally likely. Nothing fitted.
+//   habit             each drawing independently, pulled toward a prototype (defined by the
+//                     task). Fitted: the habit parameters.
+//   Four teacher models. The teacher is the recursive pedagogical model of Shafto, Goodman &
+//   Griffiths (2014, Eqs. 2-4, p. 61), solved by iteration to a fixed point (pedagogy/index.js):
+//                     teacher  P_T(S | c) ∝ base(S) * P_L(c | S)^alpha,   alpha = 1
+//                     learner  P_L(c | S) ∝ P(c) * P_T(S | c),            P(c) uniform
+//                     starting from strong sampling from the base.
+//   teacher                  everyone teaches; base = uniform.    Nothing fitted.
+//   teacherHabit             everyone teaches; base = the habit.  Fitted: habit parameters.
+//   mixTeacher               P(S) = w P_teacher(S) + (1 - w) P_habit(S).       Fitted: habit, w.
+//   mixTeacherHabit          P(S) = w P_teacherHabit(S) + (1 - w) P_habit(S).  Fitted: habit, w.
+//                            (teachers and non-teachers share one habit)
+//   What matches the paper: the two equations, the fixed-point iteration, the strong-sampling
+//   start (all examples are positive), alpha = 1, the uniform prior over concepts.
+//   OUR ADDITIONS (not in the paper): the habit as the base, and the mixtures.
+//   The pure teacher models (teacher, teacherHabit) give some observed sets probability 0 at the
+//   fixed point, for every task: their true log-likelihood is -Infinity. A finite (very
+//   negative) score only reflects where the iteration was stopped.
+//   Earlier runs that also fitted alpha, the prior and a forgiveness term: results/old/.
+//
+// FITTING: maximum likelihood by projected gradient ascent with a backtracking line search
+// (`ascend`), from a few starting points, keeping the best.
+
+// ---------- small utilities ----------
+var sumArr = function(xs) { return reduce(function(x, acc) { return x + acc; }, 0, xs); };
+var argmaxIdx = function(xs) {  // NaN counts as -Infinity
+  var v = function(x) { return x === x ? x : -Infinity; };
+  return reduce(function(i, best) { return v(xs[i]) > v(xs[best]) ? i : best; }, 0, _.range(xs.length));
+};
+var dot = function(a, b) { return sumArr(map2(function(x, y) { return x * y; }, a, b)); };
+var factorial = function(n) { return n <= 1 ? 1 : n * factorial(n - 1); };
+// the n items with the highest score(item), best first; NaN counts as worst
+// (lodash can't call WebPPL functions, so sort on a stored key)
+var takeBest = function(items, n, score) {
+  var scored = map(function(x) { var s = score(x); return {x: x, key: s === s ? -s : Infinity}; }, items);
+  return map(function(y) { return y.x; }, _.take(_.sortBy(scored, 'key'), n));
+};
+
+// ---------- optimizer: projected gradient ascent ----------
+// Each parameter has a spec. kind 'pos': >= 0, stepped as value / scale; 'unit': in (0, 1),
+// stepped on the logit scale. obj.val(params) is the objective (log-likelihood per set);
+// obj.grad(params), if given, returns its exact derivatives, otherwise forward differences.
+var UNIT_LIM = 25;  // logit range for 'unit' parameters (about 1e-11 .. 1 - 1e-11)
+var fromQ = function(spec, q) {
+  return map2(function(s, x) { return s.kind === 'unit' ? 1 / (1 + Math.exp(-x)) : s.scale * x; }, spec, q);
+};
+var toQ = function(spec, p) {
+  return map2(function(s, v) {
+    if (s.kind !== 'unit') { return v / s.scale; }
+    var c = Math.min(Math.max(v, 1e-11), 1 - 1e-11);
+    return Math.log(c / (1 - c));
+  }, spec, p);
+};
+var project = function(spec, q) {
+  return map2(function(s, x) {
+    return s.kind === 'pos' ? Math.max(0, x) : Math.min(Math.max(x, -UNIT_LIM), UNIT_LIM);
+  }, spec, q);
+};
+var ascend = function(obj, spec, p0, maxIter) {
+  var H_DIFF = 1e-5;
+  // NB: WebPPL functions can't be called as obj.method(x); take them out first
+  var valFn = obj.val, gradFn = obj.grad;
+  var val = function(q) { var f = valFn(fromQ(spec, q)); return f === f ? f : -Infinity; };
+  var go = function(q, fq, r, it) {
+    var p = fromQ(spec, q);
+    var exact = gradFn ? gradFn(p) : null;
+    var g = map(function(j) {
+      if (exact !== null) {  // chain rule from the parameter's value to its step scale
+        return spec[j].kind === 'unit' ? exact[j] * p[j] * (1 - p[j]) : exact[j] * spec[j].scale;
+      }
+      return (val(map2(function(x, i) { return i === j ? x + H_DIFF : x; }, q, _.range(q.length))) - fq) / H_DIFF;
+    }, _.range(q.length));
+    // a parameter at its bound with the gradient pushing outward is held there
+    var gp = map2(function(gj, j) {
+      var s = spec[j];
+      var held = (s.kind === 'pos' && q[j] <= 0 && gj < 0) ||
+                 (s.kind === 'unit' && ((q[j] <= -UNIT_LIM && gj < 0) || (q[j] >= UNIT_LIM && gj > 0)));
+      return held || gj !== gj ? 0 : gj;
+    }, g, _.range(q.length));
+    var gNorm = Math.sqrt(dot(gp, gp));
+    if (it === 0 || gNorm < 1e-7) { return {p: p, f: fq, gNorm: gNorm}; }
+    // halve the step until the projected point improves the fit; double it for the next step
+    var tryStep = function(rr) {
+      var q2 = project(spec, map2(function(x, d) { return x + rr * d; }, q, gp));
+      var f2 = val(q2);
+      return (f2 > fq || rr < 1e-12) ? {q: q2, f: f2, r: rr} : tryStep(rr / 2);
+    };
+    var nx = tryStep(r);
+    if (!(nx.f > fq)) { return {p: p, f: fq, gNorm: gNorm}; }
+    if (nx.f - fq < 1e-10) { return {p: fromQ(spec, nx.q), f: nx.f, gNorm: gNorm}; }
+    return go(nx.q, nx.f, nx.r * 2, it - 1);
+  };
+  var q0 = project(spec, toQ(spec, p0));
+  return go(q0, val(q0), 1, maxIter);
+};
+// run ascend from several starting points; keep the best
+var fitFrom = function(obj, spec, starts, maxIter) {
+  var fits = map(function(p0) { return ascend(obj, spec, p0, maxIter); }, starts);
+  return fits[argmaxIdx(map(function(r) { return r.f; }, fits))];
+};
+
+// ---------- combinations of concept memberships ----------
+// The learner only sees which concepts each drawing belongs to. Drawings with the same
+// memberships form an "atom", so a set is summarized by its multiset of 4 atoms.
+// All multisets of 4 out of K atoms, with the log number of orderings each stands for:
+var makeMultisets = function(K) {
+  return map(function(ms) {
+    var counts = map(function(k) { return filter(function(a) { return a === k; }, ms).length; }, _.range(K));
+    return {atoms: ms,
+            logMult: Math.log(factorial(4) / reduce(function(c, acc) { return acc * factorial(c); }, 1, counts))};
+  }, _.flatten(map(function(a) {
+    return _.flatten(map(function(b) {
+      return _.flatten(map(function(c) {
+        return map(function(d) { return [a, b, c, d]; }, _.range(c, K));
+      }, _.range(b, K)), true);
+    }, _.range(a, K)), true);
+  }, _.range(K)), true));
+};
+
+// ---------- the recursion written with Infer ----------
+// Reference version of pedagogy/index.js, used only to check it: teacher and learner are each
+// an exactly enumerated distribution. Returns log P_L(c | m) for every multiset m and concept c
+// after the given number of rounds. logQ[k]: log probability of atom k under the base.
+var inferRecursion = function(logQ, multisets, member, rounds) {
+  var concepts = _.range(member[0].length), sets = _.range(multisets.length);
+  var q = map(function(l) { return Math.exp(l); }, logQ);
+  var size = map(function(c) { return sumArr(map2(function(qk, row) { return row[c] ? qk : 0; }, q, member)); }, concepts);
+  var logP0 = map2(function(qk, row) {  // strong sampling, per example
+    return map(function(c) { return Math.log(row[c] ? qk / size[c] : 0); }, concepts);
+  }, q, member);
+  var logQm = map(function(m) { return m.logMult + sumArr(map(function(a) { return logQ[a]; }, m.atoms)); }, multisets);
+  var learner = function(logT) {  // P_L(c | m) ∝ P_T(m | c), uniform prior
+    return map(function(i) {
+      var d = Infer({method: 'enumerate'}, function() {
+        var c = uniformDraw(concepts); factor(logT[i][c]); return c;
+      });
+      return map(function(c) { return d.score(c); }, concepts);
+    }, sets);
+  };
+  var teacher = function(logL) {  // P_T(m | c) ∝ base(m) P_L(c | m)
+    var perC = map(function(c) {
+      var d = Infer({method: 'enumerate'}, function() {
+        var i = uniformDraw(sets); factor(logQm[i] + logL[i][c]); return i;
+      });
+      return map(function(i) { return d.score(i); }, sets);
+    }, concepts);
+    return map(function(i) { return map(function(c) { return perC[c][i]; }, concepts); }, sets);
+  };
+  var logT0 = map(function(m) {
+    return map(function(c) { return m.logMult + sumArr(map(function(a) { return logP0[a][c]; }, m.atoms)); }, concepts);
+  }, multisets);
+  var go = function(logL, r) { return r === 0 ? logL : go(learner(teacher(logL)), r - 1); };
+  return go(learner(logT0), rounds);
+};
+
+// ---------- models, fitting and evaluation for one task ----------
+// task = {
+//   title, rows         name for the printout; the preprocessed drawings (array of CSV rows)
+//   item(row)           a drawing's features, including its atom (index into member)
+//   conceptNames, target, member   concepts; the one being taught; member[atom][concept]
+//   habitNames, habitSpec          the habit parameters and their optimizer specs
+//   summarize(items), pool(hs)     summary of the drawings of one set, and of many summaries
+//                                  (each has n = number of sets)
+//   uniformLL(h), habitLL(h, p)    log-likelihoods of a summary h; p = habit parameter values
+//   habitGrad(h, p)                exact derivatives of habitLL in p (optional)
+//   atomLogProbs(p)                log probability of each atom under the habit
+//   habitStarts(h)                 starting points for the habit fit
+//   checkHabit                     habit parameters used in the check of the recursion
+//   nSeeds, maxIter                starting points per mixture; steps per climb
+// }
+// Habit parameters of 0 must give the uniform model.
+var MODELS = {  // the teacher's base is the habit?; mixture with people who draw from the habit?
+  teacher:         {teacherHasHabit: false, mixed: false},
+  teacherHabit:    {teacherHasHabit: true,  mixed: false},
+  mixTeacher:      {teacherHasHabit: false, mixed: true},
+  mixTeacherHabit: {teacherHasHabit: true,  mixed: true}
+};
+var W_SPEC = {kind: 'unit'};
+var SEED_W = [0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1];
+
+var runTask = function(task) {
+  var item = task.item, summarizeItems = task.summarize, poolSummaries = task.pool, uniformLL = task.uniformLL,
+      habitLL = task.habitLL, habitGrad = task.habitGrad, atomLogProbs = task.atomLogProbs, habitStarts = task.habitStarts;
+  var MAX_ITER = csvio.env('MAX_ITER', task.maxIter) * 1;
+  var FOLDS = csvio.env('FOLDS', 10) * 1;
+  var NO_HABIT = map(function(s) { return 0; }, task.habitSpec);
+  var N_HABIT = task.habitSpec.length;
+  var TARGET = task.conceptNames.indexOf(task.target);
+  var multisets = makeMultisets(task.member.length);
+  var multisetIndex = _.fromPairs(map2(function(m, i) { return [m.atoms.join(','), i]; }, multisets, _.range(multisets.length)));
+  pedagogy.setup(multisets, task.member);
+
+  // ----- data -----
+  // one set per participant; a set with a self-intersecting shape is dropped
+  var makeSets = function(block) {
+    var rows = filter(function(r) { return r.block === block; }, task.rows);
+    var pids = _.sortBy(_.uniq(map(function(r) { return r.participant_id; }, rows)));
+    var sets = map(function(pid) {
+      var rs = filter(function(r) { return r.participant_id === pid; }, rows);
+      var ok = rs.length === 4 && all(function(r) { return r.convexity !== 'self-intersecting'; }, rs);
+      if (!ok) { return null; }
+      var items = map(item, rs);
+      return {fold: pids.indexOf(pid) % 10, h: summarizeItems(items),
+              ms: multisetIndex[_.sortBy(map(function(x) { return x.atom; }, items)).join(',')]};
+    }, pids);
+    return filter(function(s) { return s !== null; }, sets);
+  };
+  var pool = function(sets) {
+    return {n: sets.length, sets: sets, h: poolSummaries(map(function(s) { return s.h; }, sets)),
+            msCounts: map(function(i) { return filter(function(s) { return s.ms === i; }, sets).length; }, _.range(multisets.length))};
+  };
+
+  // ----- log-likelihood of a teacher model -----
+  // k = {habit: parameter values, w, teacherHasHabit}; w = 1 when everyone teaches
+  var teacherLL = function(P, k) {
+    if (k.teacherHasHabit) {  // shared habit, so it factors out of the mixture
+      var res = pedagogy.solve(atomLogProbs(k.habit), TARGET);
+      return habitLL(P.h, k.habit) + pedagogy.mixLL(P.msCounts, res, k.w);
+    }
+    var res0 = pedagogy.solve(atomLogProbs(NO_HABIT), TARGET);
+    var hrel = map(function(s) { return habitLL(s.h, k.habit) - uniformLL(s.h); }, P.sets);
+    return uniformLL(P.h) + pedagogy.mixLLSets(map(function(s) { return s.ms; }, P.sets), hrel, res0, k.w);
+  };
+
+  // ----- fitting -----
+  var fitHabit = function(P) {
+    var obj = {val: function(p) { return habitLL(P.h, p) / P.n; },
+               grad: habitGrad ? function(p) { return map(function(x) { return x / P.n; }, habitGrad(P.h, p)); } : null};
+    var r = fitFrom(obj, task.habitSpec, habitStarts(P.h), MAX_ITER);
+    return {habit: r.p, gNorm: r.gNorm};
+  };
+  // Starts from the habit-only fit. For the mixtures, the starting values of w are scored with
+  // the habit held there; then w and the habit are fitted together. The plain teacher does not
+  // use the habit, so it has nothing to fit.
+  var fitTeacher = function(P, habitFit, model) {
+    var usesHabit = model.teacherHasHabit || model.mixed;
+    var spec = (usesHabit ? task.habitSpec : []).concat(model.mixed ? [W_SPEC] : []);
+    var unpack = function(p) {
+      return {habit: usesHabit ? p.slice(0, N_HABIT) : NO_HABIT, w: model.mixed ? p[N_HABIT] : 1,
+              teacherHasHabit: model.teacherHasHabit};
+    };
+    var start = usesHabit ? habitFit.habit : [];
+    var starts = model.mixed
+      ? map(function(w) { return start.concat([w]); },
+            takeBest(SEED_W, task.nSeeds, function(w) { return teacherLL(P, unpack(start.concat([w]))); }))
+      : [start];
+    var r = fitFrom({val: function(p) { return teacherLL(P, unpack(p)) / P.n; }}, spec, starts, MAX_ITER);
+    return extend(unpack(r.p), {gNorm: r.gNorm});
+  };
+
+  // ----- evaluation -----
+  // MODEL: fit the habit plus only that teacher model (default: all four)
+  var MODEL = csvio.env('MODEL', '');
+  var fitKeys = MODEL === '' ? _.keys(MODELS) : [MODEL];
+  var named = function(k) {  // parameters by name, for the RESULT line
+    return extend(_.zipObject(task.habitNames, k.habit), k.w === undefined ? {gNorm: k.gNorm} : {w: k.w, gNorm: k.gNorm});
+  };
+  // one piece: 'all' = fit and score all data; 0..9 = fit without that fold and score it
+  var runPiece = function(block, sets, piece) {
+    var fold = piece === 'all' ? -1 : piece * 1;
+    var train = pool(filter(function(s) { return s.fold !== fold; }, sets));
+    var test = pool(fold === -1 ? sets : filter(function(s) { return s.fold === fold; }, sets));
+    var habitFit = fitHabit(train);
+    var fits = map(function(m) { return fitTeacher(train, habitFit, MODELS[m]); }, fitKeys);
+    var scores = extend({uniform: uniformLL(test.h), habit: habitLL(test.h, habitFit.habit)},
+                        _.zipObject(fitKeys, map(function(k) { return teacherLL(test, k); }, fits)));
+    var params = extend({habit: named(habitFit)}, _.zipObject(fitKeys, map(named, fits)));
+    display('RESULT ' + JSON.stringify({kind: fold === -1 ? 'all' : 'fold', block: block, fold: fold, nTest: test.n,
+                                        scores: scores, params: params}));
+    return block;
+  };
+  var evaluate = function(block) {
+    pedagogy.resetStats();
+    var sets = makeSets(block);
+    display('\n=== ' + task.title + ', ' + block + ' block: ' + sets.length + ' sets of 4 ===');
+    var FOLD = csvio.env('FOLD', '');
+    map(function(piece) { return runPiece(block, sets, piece); }, FOLD === '' ? ['all'].concat(_.range(FOLDS)) : [FOLD]);
+    var st = pedagogy.stats();
+    display('fixed-point check: ' + st.unconverged + ' of ' + st.solves + ' teacher/learner solves stopped at the round ' +
+            'limit before converging' + (st.unconverged > 0 ? ' (largest last change ' + st.worst.toExponential(1) + ')' : ''));
+    return block;
+  };
+
+  // ----- printout and checks -----
+  var baseQ = map(function(l) { return Math.exp(l); }, atomLogProbs(NO_HABIT));
+  display('concept sizes (fraction of all drawings under the uniform model):');
+  map(function(c) {
+    display('  ' + _.padEnd(task.conceptNames[c], 18) +
+            sumArr(map2(function(q, row) { return row[c] ? q : 0; }, baseQ, task.member)).toExponential(2));
+  }, _.range(task.conceptNames.length));
+  display('combinations of concept memberships for a set of 4: ' + multisets.length);
+  var CHECK_ROUNDS = 2;
+  var checkRecursion = function(p) {  // largest difference in P_L(target | set)
+    var fast = pedagogy.solve(atomLogProbs(p), TARGET, CHECK_ROUNDS);
+    var ref = inferRecursion(atomLogProbs(p), multisets, task.member, CHECK_ROUNDS);
+    return reduce(function(x, acc) { return Math.max(x, acc); }, 0,
+                  map2(function(r, l) { return Math.abs(Math.exp(r[TARGET]) - Math.exp(l)); }, ref, _.toArray(fast.lpt)));
+  };
+  display('check: recursion matches the WebPPL Infer version (' + CHECK_ROUNDS + ' rounds), max |P difference| = ' +
+          Math.max(checkRecursion(NO_HABIT), checkRecursion(task.checkHabit)).toExponential(1));
+
+  // BLOCK=draw or BLOCK=teach runs one block only (default: both)
+  var BLOCK = csvio.env('BLOCK', 'both');
+  map(evaluate, BLOCK === 'both' ? ['draw', 'teach'] : [BLOCK]);
+  return 'done';
+};
