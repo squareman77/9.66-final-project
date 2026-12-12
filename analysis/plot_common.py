@@ -51,10 +51,13 @@ def style_axes(ax, title, xlabel, ylabel):
     ax.set_axisbelow(True)
 
 
-def save(fig, filename):
+def save(fig, filename, tight=False):
     FIG_DIR.mkdir(exist_ok=True)
     out = FIG_DIR / filename
-    fig.savefig(out, dpi=200)
+    if tight:  # crop to the drawn content with a thin margin
+        fig.savefig(out, dpi=200, bbox_inches="tight", pad_inches=0.05)
+    else:
+        fig.savefig(out, dpi=200)
     plt.close(fig)
     print(f"wrote {out}")
 
@@ -128,34 +131,31 @@ def plot_hist(values, bin_width, xlabel, noun, title, filename, cutoff=None,
 def plot_direction_hist(dirs, noun, title, filename, bin_width=5, y_max=None):
     """Histogram of side directions (0-180 degrees, 0 = horizontal), Draw vs. Teach overlaid.
 
-    A side's direction wraps around: 179 degrees is next to 0 (both nearly horizontal).
-    Bins are centered on 0, 5, 10, ... and a direction within half a bin of 180 is
-    counted in the 0 bin, so nearly horizontal sides are not split between the two ends.
+    Bins run 0-5, 5-10, ..., 175-180. A side's direction wraps around (179 degrees is next to
+    0, both nearly horizontal), so nearly horizontal sides show up at both ends of the axis.
     y_max cuts the count axis so the smaller bars stay readable; cut bars are listed.
     """
-    half = bin_width / 2
     n_bins = int(180 / bin_width)
-    centers = [i * bin_width for i in range(n_bins)]
+    edges = [i * bin_width for i in range(n_bins + 1)]
     fig, ax = plt.subplots(figsize=(9, 4.5))
     tall = []
     for b in BLOCKS:
         counts = [0] * n_bins
         for d in dirs[b]:
-            counts[int(((d + half) % 180) // bin_width)] += 1
-        edges = [c - half for c in centers] + [centers[-1] + half]
+            counts[min(int((d % 180) // bin_width), n_bins - 1)] += 1
         ax.stairs(counts, edges, color=COLORS[b], lw=1.6, label=f"{b.capitalize()}  ({len(dirs[b])} {noun})")
         if y_max is not None:
-            tall += [(c, n, b) for c, n in zip(centers, counts) if n > y_max]
+            tall += [(edges[i], n, b) for i, n in enumerate(counts) if n > y_max]
     if y_max is not None:
         ax.set_ylim(0, y_max)
         if tall:
             lines = [f"Bars cut off at {y_max:g}:"]
             for c in sorted({c for c, _, _ in tall}):
-                lines.append(f"  {c:g}°:  " + ", ".join(f"{b.capitalize()} {n}" for cc, n, b in tall if cc == c))
+                lines.append(f"  {c:g}-{c + bin_width:g}°:  " + ", ".join(f"{b.capitalize()} {n}" for cc, n, b in tall if cc == c))
             ax.text(0.985, 0.70, "\n".join(lines), transform=ax.transAxes, ha="right", va="top",
                     color=MUTED, fontsize=8.5, linespacing=1.4)
-    ax.set_xlim(-half, 180 - half)
-    ax.set_xticks([0, 45, 90, 135], ["0° horizontal", "45°", "90° vertical", "135°"])
+    ax.set_xlim(0, 180)
+    ax.set_xticks([0, 45, 90, 135, 180], ["0° horizontal", "45°", "90° vertical", "135°", "180° horizontal"])
     style_axes(ax, title, "Side direction on screen (degrees; 180° is the same as 0°)",
                f"{noun.capitalize()} per {bin_width:g}° bin")
     ax.legend(frameon=False, loc="upper right")
@@ -170,7 +170,7 @@ def plot_direction_lines(dirs, noun, title, filename, alpha=0.04):
     shaded, apart from the center where every line crosses). Draw and Teach side by side."""
     import math
     from matplotlib.collections import LineCollection
-    fig, axes = plt.subplots(1, 2, figsize=(11, 6))
+    fig, axes = plt.subplots(1, 2, figsize=(11, 5.3))
     for ax, b in zip(axes, BLOCKS):
         segs = []
         for d in dirs[b]:
@@ -184,9 +184,7 @@ def plot_direction_lines(dirs, noun, title, filename, alpha=0.04):
             ax.text(x, y, lab, ha=ha, va=va, color=MUTED, fontsize=9)
         ax.set_title(f"{b.capitalize()}  ({len(dirs[b])} {noun})", loc="left", color=INK, fontsize=11)
         ax.set_aspect("equal"); ax.axis("off")
-        ax.set_xlim(-1.35, 1.35); ax.set_ylim(-1.15, 1.2)
-    fig.suptitle(title, x=0.02, ha="left", color=INK, fontsize=13)
-    fig.text(0.5, 0.03, f"Each line is one side, drawn through the center at its direction on screen. "
-             "Darker = more sides in that direction.", ha="center", color=MUTED, fontsize=8.5)
-    fig.tight_layout(rect=(0, 0.05, 1, 0.95))
-    save(fig, filename)
+        ax.set_xlim(-1.05, 1.35); ax.set_ylim(-1.05, 1.15)
+    fig.suptitle(title, x=0.02, y=0.995, ha="left", color=INK, fontsize=13)
+    fig.tight_layout(pad=0.2, w_pad=0.2, rect=(0, 0, 1, 0.985))
+    save(fig, filename, tight=True)

@@ -70,8 +70,7 @@ def main():
     sides = ["dir_1", "dir_2", "dir_3", "dir_4"]
     sides_dirs = {b: [q[k] for q in data[b] for k in sides] for b in BLOCKS}
     plot_direction_lines(sides_dirs, "sides", "Rectangle side directions (all 4 sides of every rectangle)", "rectangles_directions.png")
-    plot_direction_hist(sides_dirs, "sides", "Rectangle side directions (all 4 sides of every rectangle)", "rectangles_directions_hist.png",
-                        y_max=300)
+    plot_direction_hist(sides_dirs, "sides", "Rectangle side directions (all 4 sides of every rectangle)", "rectangles_directions_hist.png")
     plot_hist(col(aspect_ratio), 1.1, "Aspect ratio (long side / short side; 1 = square)", "rectangles",
               "Rectangle aspect ratios", "rectangles_aspect.png", lo=1.0, log_x=True)
     plot_hist(col(angle_deviation), 1, "Largest |corner angle − 90°|  (0 = perfect rectangle)", "rectangles",
