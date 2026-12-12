@@ -1,0 +1,68 @@
+// Models of the triangles people drew, fit separately to the draw and teach blocks and
+// compared by 10-fold cross-validation over participants. This file defines what is specific
+// to triangles; the models, fitting and evaluation are in shared/shared.wppl.
+//
+// Run from analysis/webppl:
+//   [options] webppl triangles.wppl --require ./csvio --require ./trigeom --require ./pedagogy --require ./shared
+// Options (environment variables):
+//   BLOCK=draw|teach     default both
+//   FOLD=all|0..9        one piece: the all-data fit, or one fold (default: all pieces)
+//   MODEL=teacher|teacherHabit|mixTeacher|mixTeacherHabit   only that teacher model (default: all)
+//   TOL=5                concept tolerance in degrees
+//   MAX_ITER=5           steps per climb (small = quick test; default 1500)
+// Each piece prints a RESULT line, which combine.py turns into tables.
+//
+// A triangle is (form, rotation):
+//   form       sorted angles (small, mid, large); uniform base measure over the angle simplex
+//   rotation   uniform over [0, 180) under the base measure
+// Habit: p(form) ∝ exp(-betaShape * d),      d = distance of the angles from 60-60-60 (degrees)
+//        p(rotation) ∝ exp(-betaOrient * o),  o = tilt of the flattest side (degrees)
+//
+// Concepts (TOL = 5 degrees): right: |largest - 90| <= TOL;  obtuse: largest > 90 + TOL;
+// acute: largest < 90 - TOL;  isosceles: two angles within TOL;  scalene: not isosceles;
+// equilateral: all angles within TOL of 60. They are unions of 7 atoms (see trigeom.atomOf).
+
+trigeom.init(csvio.env('TOL', 5) * 1);
+var CONCEPTS = {  // the atoms in each concept
+  triangle:    [0, 1, 2, 3, 4, 5, 6],
+  acute:       [0, 1, 2],
+  right:       [3, 4],
+  obtuse:      [5, 6],
+  isosceles:   [0, 1, 3, 5],
+  scalene:     [2, 4, 6],
+  equilateral: [0]
+};
+var LOG_UNIFORM = -Math.log(2700) - Math.log(180);  // area of the angle simplex (deg^2) x rotations (deg)
+
+runTask({
+  title: 'triangles',
+  rows: csvio.readCSV('../../data/triangles.csv'),
+  item: function(r) {
+    return trigeom.features([r.angle_small, r.angle_mid, r.angle_large], [r.dir_opp_small, r.dir_opp_mid, r.dir_opp_large]);
+  },
+  conceptNames: _.keys(CONCEPTS),
+  target: 'triangle',
+  member: map(function(k) { return map(function(c) { return CONCEPTS[c].indexOf(k) >= 0; }, _.keys(CONCEPTS)); }, _.range(7)),
+
+  habitNames: ['betaShape', 'betaOrient'],
+  habitSpec: [{kind: 'pos', scale: 0.05}, {kind: 'pos', scale: 0.1}],
+  summarize: function(items) {
+    return {n: 1, dSum: sumArr(map(function(x) { return x.d; }, items)), oSum: sumArr(map(function(x) { return x.o; }, items)),
+            gaps: map(function(x) { return x.gaps; }, items)};
+  },
+  pool: function(hs) {
+    return {n: hs.length, dSum: sumArr(map(function(h) { return h.dSum; }, hs)), oSum: sumArr(map(function(h) { return h.oSum; }, hs)),
+            gaps: _.flatten(map(function(h) { return h.gaps; }, hs), true)};
+  },
+  uniformLL: function(h) { return h.n * 4 * LOG_UNIFORM; },
+  habitLL: function(h, p) {
+    var formLL = -p[0] * h.dSum - 4 * h.n * trigeom.shapeTables(p[0]).logZ;
+    var rotationLL = -p[1] * h.oSum - trigeom.sumRotLogZ(h.gaps, p[1]);
+    return formLL + rotationLL;
+  },
+  atomLogProbs: function(p) { return trigeom.shapeTables(p[0]).logQ; },
+  habitStarts: function(h) { return [[0.05, 0.1]]; },  // one is enough: habitLL is concave
+  checkHabit: [0.05, 0.1],
+  nSeeds: 4,
+  maxIter: 1500
+});

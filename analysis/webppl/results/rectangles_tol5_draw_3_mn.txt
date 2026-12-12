@@ -1,0 +1,21 @@
+shape: rectangles, target concept: rectangle, tolerance 5 deg
+base sample: 268892 shapes inside the shape space, effective sample size 37242
+concept sizes (fraction of shapes x rotations under the base measure):
+  quadrilateral     1.00e+0
+  convex            5.00e-1
+  concave           5.00e-1
+  trapezoid         1.27e-1
+  parallelogram     2.19e-2
+  rectangle         3.61e-4
+  rhombus           3.86e-4
+  square            1.20e-5
+  kite              2.15e-2
+  upright rectangle 4.84e-5
+  upright square    1.48e-6
+atoms: 20, multisets of 4: 8855
+(the recursive teacher/learner solver is checked against a WebPPL Infer version in triangles.wppl)
+
+=== RECTANGLES, DRAW block: 253 sets of 4 (0 dropped for a self-intersecting shape), tolerance 5 deg ===
+RESULT {"kind":"fold","block":"draw","fold":3,"nTest":25,"scores":{"uniform":0,"habit":952.9737881878918,"mix: teacher no habit":948.0538435556858},"params":{"proto":{"ba":0.6381453593355099,"bp":2.8833686632669466,"ls":0.9844989213461652,"bo":0.42926199793758024,"alpha":0,"eps":0,"w":0,"theta":[0,0,0,0,0,0,0,0,0,0,0],"teacherHabit":true,"gNorm":0.010105840478754275},"mn":{"ba":0.6243679096171038,"bp":3.0379319585359226,"ls":0.9505599016365422,"bo":0.5750344313505303,"alpha":1,"eps":0,"w":0.05481676904316571,"teacherHabit":false,"theta":[0,0,0,0,0,0,0,0,0,0,0],"gNorm":0.00972720171009473}}}
+fixed-point check: 0 of 6226 teacher/learner solves stopped at 1000 rounds before converging
+done

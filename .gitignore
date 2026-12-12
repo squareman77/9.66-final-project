@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.DS_Store
+
+# raw per-participant data (may contain personal information)
+drawing-study-data/
+
+# superseded model runs, kept locally only
+analysis/webppl/results/old/

@@ -1,0 +1,84 @@
+// Models of the 4-sided shapes people drew (rectangle task or quadrilateral task), fit
+// separately to the draw and teach blocks and compared by 10-fold cross-validation over
+// participants. This file defines what is specific to 4-sided shapes; the models, fitting and
+// evaluation are in shared/shared.wppl.
+//
+// Run from analysis/webppl:
+//   SHAPE=rectangles|quadrilaterals [options] webppl quads.wppl --require ./csvio --require ./quadgeom --require ./pedagogy --require ./shared
+// Options: the same as triangles.wppl (MAX_ITER defaults to 600). The target concept is
+// "rectangle" or "quadrilateral".
+//
+// A drawing is (form, rotation):
+//   form       up to size and position, with a uniform base measure (see quadgeom/index.js)
+//   rotation   uniform over [0, 180) under the base measure
+// Self-intersecting drawings are excluded; a set containing one is dropped.
+// Habit: p(form) ∝ exp(-betaAngle * a - betaProp * |log r - log r*|)
+//              a = distance of the 4 angles from 90-90-90-90 (degrees)
+//              r = side proportion (one pair of opposite sides / the other, >= 1)
+//              r* = favorite proportion; fitted as logRStar
+//        p(rotation) ∝ exp(-betaOrient * o),  o = tilt of the flattest side (degrees)
+//
+// Concepts: quadgeom.SHAPE_CONCEPTS (angles and parallel sides within TOL degrees, equal sides
+// within 5%), plus upright rectangle and upright square (a side within TOL of horizontal).
+
+var SHAPE = csvio.env('SHAPE', 'rectangles');
+quadgeom.init(1000000, 1);
+var KEYS = quadgeom.baseAtomKeys();  // the atoms: every combination of concepts a drawing can have
+var FORM_CONCEPTS = quadgeom.SHAPE_CONCEPTS;
+var inConcept = function(key, c) {  // is atom `key` a member of concept c?
+  var bits = Math.floor(key / 2), upright = key % 2 === 1;
+  var has = function(i) { return ((bits >> i) & 1) === 1; };
+  return c < FORM_CONCEPTS.length ? has(c)
+       : upright && has(FORM_CONCEPTS.indexOf(c === FORM_CONCEPTS.length ? 'rectangle' : 'square'));
+};
+var tables = function(p) { return quadgeom.habitTables(p[0], p[1], p[2], p[3], KEYS); };
+
+// log-likelihood of the habit, relative to the uniform model (which scores 0)
+var quadHabitLL = function(h, p) {
+  return -p[0] * h.aSum - p[1] * quadgeom.sumAbsDev(h.logr, p[2]).v - 4 * h.n * tables(p).logZ
+         - p[3] * h.oSum - quadgeom.sumRotLogZ(h.gaps, p[3]).v;
+};
+
+runTask({
+  title: SHAPE,
+  rows: csvio.readCSV('../../data/' + SHAPE + '.csv'),
+  item: function(r) {
+    var f = quadgeom.features([r.angle_1, r.angle_2, r.angle_3, r.angle_4], [r.side_1, r.side_2, r.side_3, r.side_4],
+                              [r.dir_1, r.dir_2, r.dir_3, r.dir_4]);
+    return extend(f, {atom: KEYS.indexOf(quadgeom.atomKey(f.bits, f.o <= quadgeom.TOL))});
+  },
+  conceptNames: FORM_CONCEPTS.concat(['upright rectangle', 'upright square']),
+  target: SHAPE === 'rectangles' ? 'rectangle' : 'quadrilateral',
+  member: map(function(key) { return map(function(c) { return inConcept(key, c); }, _.range(FORM_CONCEPTS.length + 2)); }, KEYS),
+
+  habitNames: ['betaAngle', 'betaProp', 'logRStar', 'betaOrient'],
+  habitSpec: [{kind: 'pos', scale: 0.1}, {kind: 'pos', scale: 1}, {kind: 'pos', scale: 0.5}, {kind: 'pos', scale: 0.1}],
+  summarize: function(items) {
+    return {n: 1, aSum: sumArr(map(function(x) { return x.a; }, items)), logr: map(function(x) { return x.logr; }, items),
+            oSum: sumArr(map(function(x) { return x.o; }, items)), gaps: map(function(x) { return x.gaps; }, items)};
+  },
+  pool: function(hs) {
+    return {n: hs.length, aSum: sumArr(map(function(h) { return h.aSum; }, hs)), logr: _.flatten(map(function(h) { return h.logr; }, hs)),
+            oSum: sumArr(map(function(h) { return h.oSum; }, hs)), gaps: _.flatten(map(function(h) { return h.gaps; }, hs), true)};
+  },
+  uniformLL: function(h) { return 0; },
+  habitLL: quadHabitLL,
+  habitGrad: function(h, p) {
+    var T = tables(p), dev = quadgeom.sumAbsDev(h.logr, p[2]), rot = quadgeom.sumRotLogZ(h.gaps, p[3]);
+    return [-h.aSum - 4 * h.n * T.dlogZ[0], -dev.v - 4 * h.n * T.dlogZ[1],
+            -p[1] * dev.d - 4 * h.n * T.dlogZ[2], -h.oSum - rot.d];
+  },
+  atomLogProbs: function(p) { return tables(p).logQ; },
+  habitStarts: function(h) {  // the best 3 of 27 settings
+    var median = _.sortBy(h.logr)[Math.floor(h.logr.length / 2)];
+    var grid = _.flatten(map(function(ba) {
+      return _.flatten(map(function(bp) {
+        return map(function(lr) { return [ba, bp, lr, 0.1]; }, [0, median, 1]);
+      }, [0, 1, 4]), true);
+    }, [0.03, 0.1, 0.5]), true);
+    return takeBest(grid, 3, function(p) { return quadHabitLL(h, p); });
+  },
+  checkHabit: [0.04, 1, 0, 0.08],
+  nSeeds: 3,
+  maxIter: 600
+});
