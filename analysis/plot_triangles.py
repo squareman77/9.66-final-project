@@ -25,13 +25,17 @@ Plots of participants' triangles, Draw vs. Teach. Reads data/triangles.csv.
    triangle: each side drawn as a line through the center of a circle (darker =
    more sides), plus a histogram (triangles_directions_hist.png).
 
+5. analysis/figures/triangles_concepts.png
+   Draw vs. Teach: each set of 4 counted once, under the most specific (smallest)
+   concept that contains all 4 triangles. Concepts are the models' (5 degree tolerance).
+
 Run:  python3 analysis/plot_triangles.py
 """
 import math
 import matplotlib.pyplot as plt
 from matplotlib.patches import Polygon
 
-from plot_common import BLOCKS, COLORS, INK, MIN_AREA_FRAC, MUTED, REF, load, plot_direction_hist, plot_direction_lines, plot_hist, save
+from plot_common import BLOCKS, COLORS, INK, MIN_AREA_FRAC, MUTED, REF, load, plot_direction_hist, plot_direction_lines, plot_hist, save, style_axes
 
 TITLES = {"draw": "Draw  (“Please draw a triangle”)", "teach": "Teach  (sets of 4 to teach “triangle”)"}
 
@@ -94,8 +98,60 @@ def plot_simplex(data):
     save(fig, "triangles_simplex_dots.png")
 
 
+TOL = 5  # degrees, same as the models (webppl/triangles.wppl)
+CONCEPTS = {  # membership from sorted angles (small, mid, large), same rules as webppl/trigeom
+    "triangle": lambda s, m, l: True,
+    "acute": lambda s, m, l: l < 90 - TOL,
+    "right": lambda s, m, l: abs(l - 90) <= TOL,
+    "obtuse": lambda s, m, l: l > 90 + TOL,
+    "isosceles": lambda s, m, l: m - s <= TOL or l - m <= TOL or CONCEPTS["equilateral"](s, m, l),
+    "scalene": lambda s, m, l: not CONCEPTS["isosceles"](s, m, l),
+    "equilateral": lambda s, m, l: s >= 60 - TOL and l <= 60 + TOL,
+}
+
+
+def concept_sizes(step=0.25):
+    """Fraction of all triangle shapes (area of the angle simplex) inside each concept."""
+    grid = []
+    for i in range(int(60 / step)):
+        for j in range(int(120 / step)):
+            s, l = (i + 0.5) * step, 60 + (j + 0.5) * step
+            m = 180 - s - l
+            if s <= m <= l:
+                grid.append((s, m, l))
+    return {c: sum(f(*t) for t in grid) / len(grid) for c, f in CONCEPTS.items()}
+
+
+def plot_concepts(data):
+    """Draw and teach sets, counted by the smallest concept containing all 4 of their triangles."""
+    size = concept_sizes()
+    order = sorted(CONCEPTS, key=size.get, reverse=True)  # largest concept first
+    fig, ax = plt.subplots(figsize=(9, 4.5))
+    width = 0.38
+    for b, shift in zip(BLOCKS, (-0.5, 0.5)):
+        sets = {}
+        for t in data[b]:
+            sets.setdefault(t["participant_id"], []).append((t["angle_small"], t["angle_mid"], t["angle_large"]))
+        assert all(len(ts) == 4 for ts in sets.values())
+        counts = dict.fromkeys(order, 0)
+        for ts in sets.values():
+            containing = [c for c in order if all(CONCEPTS[c](*t) for t in ts)]
+            counts[containing[-1]] += 1
+        bars = ax.bar([i + shift * (width + 0.02) for i in range(len(order))], [counts[c] for c in order],
+                      width=width, color=COLORS[b], label=f"{b.capitalize()}  ({len(sets)} sets)")
+        ax.bar_label(bars, padding=3, color=INK)
+    ax.set_xticks(range(len(order)), order)
+    ax.margins(y=0.1)
+    style_axes(ax, "Most specific concept containing all 4 triangles in a set",
+               "Concept", "Sets")
+    ax.legend(frameon=False)
+    fig.tight_layout()
+    save(fig, "triangles_concepts.png")
+
+
 def main():
     data = load("triangle")
+    plot_concepts(data)
     plot_simplex(data)
     col = lambda key: {b: [t[key] for t in data[b]] for b in BLOCKS}
     plot_hist(col("perimeter"), 0.1, "Perimeter (canvas side lengths)", "triangles",
